@@ -434,6 +434,19 @@ impl PopCraftApp {
                         ui.add(egui::Slider::new(height, 15.0..=160.0).text("Höhe (mm)"));
                         ui.add(egui::Slider::new(depth, 5.0..=90.0).text("Abstand Z (mm)"));
                     }
+                    MechanismKind::SideWall {
+                        is_right,
+                        x_offset,
+                        y_min,
+                        y_max,
+                        height,
+                    } => {
+                        ui.checkbox(is_right, "Rechte Seite (+X)");
+                        ui.add(egui::Slider::new(x_offset, 5.0..=120.0).text("Abstand Falz X (mm)"));
+                        ui.add(egui::Slider::new(y_min, 0.0..=240.0).text("y_min (mm)"));
+                        ui.add(egui::Slider::new(y_max, 5.0..=260.0).text("y_max (mm)"));
+                        ui.add(egui::Slider::new(height, 15.0..=160.0).text("Höhe (mm)"));
+                    }
                 }
             }
 
