@@ -1,0 +1,449 @@
+pub mod project;
+
+pub use project::{deserialize_project, read_project, serialize_project, write_project};
+
+use popcraft_core::{CutPiece2D, Document, LineKind};
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+
+/// A placed cut piece on a sheet (in mm, origin top-left).
+#[derive(Debug, Clone)]
+pub struct PackedPiece {
+    pub x: f64,
+    pub y: f64,
+    pub piece: CutPiece2D,
+}
+
+/// Simple shelf-packer for placing all cut pieces onto a sheet.
+pub fn pack_pieces(doc: &Document, sheet_w: f64, margin: f64, gap: f64) -> Vec<PackedPiece> {
+    let mut out = Vec::new();
+    let mut cursor_x = margin;
+    let mut cursor_y = margin;
+    let mut row_h = 0.0_f64;
+
+    for m in &doc.mechanisms {
+        let piece = m.cut_piece_2d(doc.card.glue_tab_width_mm);
+        if cursor_x + piece.width > sheet_w - margin && cursor_x > margin {
+            cursor_x = margin;
+            cursor_y += row_h + gap;
+            row_h = 0.0;
+        }
+        out.push(PackedPiece {
+            x: cursor_x,
+            y: cursor_y,
+            piece: piece.clone(),
+        });
+        cursor_x += piece.width + gap;
+        row_h = row_h.max(piece.height);
+    }
+    out
+}
+
+/// Exports the unfolded base card spread (with glue-target footprints) and all cut pieces
+/// to a single millimeter-accurate SVG with plotter-friendly `<g id="...">` layers.
+pub fn export_svg_string(doc: &Document) -> String {
+    let margin = 12.0;
+    let spread_w = doc.card.spread_width_mm();
+    let spread_h = doc.card.page_height_mm;
+    let gap = 12.0;
+
+    let packed = pack_pieces(doc, spread_w + 2.0 * margin, margin, 10.0);
+    let parts_h = packed
+        .iter()
+        .map(|p| p.y + p.piece.height)
+        .fold(margin, f64::max)
+        - margin;
+
+    let total_w = spread_w + 2.0 * margin;
+    let total_h = margin + spread_h + gap + parts_h.max(20.0) + margin + 10.0;
+    let half_w = doc.card.page_width_mm;
+    let tab_w = doc.card.glue_tab_width_mm;
+
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{total_w:.2}mm" height="{total_h:.2}mm" viewBox="0 0 {total_w:.2} {total_h:.2}">"#
+    );
+    let _ = writeln!(
+        s,
+        r#"  <rect width="100%" height="100%" fill="white"/>"#
+    );
+
+    // Layer: base-card spread
+    let _ = writeln!(s, r#"  <g id="base-card">"#);
+    let _ = writeln!(
+        s,
+        r##"    <rect x="{margin:.2}" y="{margin:.2}" width="{spread_w:.2}" height="{spread_h:.2}" fill="#faf7f0" stroke="#111" stroke-width="0.4"/>"##
+    );
+    let spine_x = margin + half_w;
+    let _ = writeln!(
+        s,
+        r##"    <line x1="{spine_x:.2}" y1="{margin:.2}" x2="{spine_x:.2}" y2="{:.2}" stroke="#1d4ed8" stroke-width="0.35" stroke-dasharray="4 2 1 2"/>"##,
+        margin + spread_h
+    );
+    let _ = writeln!(s, "  </g>");
+
+    // Layer: glue-targets on base card
+    let _ = writeln!(s, r#"  <g id="glue-targets">"#);
+    for m in &doc.mechanisms {
+        for gt in m.glue_targets_on_spread(tab_w) {
+            let pts: Vec<String> = gt
+                .quad
+                .iter()
+                .map(|p| format!("{:.2},{:.2}", spine_x + p.x, margin + (spread_h - p.y)))
+                .collect();
+            let _ = writeln!(
+                s,
+                r#"    <polygon points="{}" fill="{}" fill-opacity="0.22" stroke="{}" stroke-width="0.3" stroke-dasharray="2 1.5"/>"#,
+                pts.join(" "),
+                gt.color.to_hex(),
+                gt.color.to_hex()
+            );
+            let cx = gt.quad.iter().map(|p| spine_x + p.x).sum::<f64>() * 0.25;
+            let cy = gt
+                .quad
+                .iter()
+                .map(|p| margin + (spread_h - p.y))
+                .sum::<f64>()
+                * 0.25;
+            let _ = writeln!(
+                s,
+                r##"    <text x="{cx:.2}" y="{cy:.2}" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">{}</text>"##,
+                xml_escape(&gt.label)
+            );
+        }
+    }
+    let _ = writeln!(s, "  </g>");
+
+    // Parts section offset below the base card
+    let parts_origin_y = margin + spread_h + gap - margin;
+
+    let mut cut_lines = String::new();
+    let mut mountain_lines = String::new();
+    let mut valley_lines = String::new();
+    let mut ann_lines = String::new();
+
+    for pp in &packed {
+        let ox = pp.x;
+        let oy = pp.y + parts_origin_y;
+        let _ = writeln!(
+            ann_lines,
+            r##"    <text x="{ox:.2}" y="{:.2}" font-family="sans-serif" font-size="3.0" fill="#333">{} (#{})</text>"##,
+            oy - 1.5,
+            xml_escape(&pp.piece.label),
+            pp.piece.id.0
+        );
+        for seg in &pp.piece.segments {
+            let x1 = ox + seg.a.x;
+            let y1 = oy + seg.a.y;
+            let x2 = ox + seg.b.x;
+            let y2 = oy + seg.b.y;
+            match seg.kind {
+                LineKind::Cut => {
+                    let _ = writeln!(
+                        cut_lines,
+                        r##"    <line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="#111" stroke-width="0.35"/>"##
+                    );
+                }
+                LineKind::Mountain => {
+                    let _ = writeln!(
+                        mountain_lines,
+                        r##"    <line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>"##
+                    );
+                }
+                LineKind::Valley => {
+                    let _ = writeln!(
+                        valley_lines,
+                        r##"    <line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>"##
+                    );
+                }
+                LineKind::GlueArea => {}
+            }
+        }
+        for (pos, text) in &pp.piece.annotations {
+            let _ = writeln!(
+                ann_lines,
+                r##"    <text x="{:.2}" y="{:.2}" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">{}</text>"##,
+                ox + pos.x,
+                oy + pos.y,
+                xml_escape(text)
+            );
+        }
+    }
+
+    let _ = writeln!(s, r#"  <g id="cut-lines">"#);
+    s.push_str(&cut_lines);
+    let _ = writeln!(s, "  </g>");
+    let _ = writeln!(s, r#"  <g id="mountain-folds">"#);
+    s.push_str(&mountain_lines);
+    let _ = writeln!(s, "  </g>");
+    let _ = writeln!(s, r#"  <g id="valley-folds">"#);
+    s.push_str(&valley_lines);
+    let _ = writeln!(s, "  </g>");
+    let _ = writeln!(s, r#"  <g id="annotations">"#);
+    s.push_str(&ann_lines);
+    // 50 mm printer calibration bar
+    let bar_y = total_h - 6.0;
+    let _ = writeln!(
+        s,
+        r##"    <line x1="{margin:.2}" y1="{bar_y:.2}" x2="{:.2}" y2="{bar_y:.2}" stroke="#111" stroke-width="0.5"/>"##,
+        margin + 50.0
+    );
+    let _ = writeln!(
+        s,
+        r##"    <text x="{:.2}" y="{:.2}" font-family="sans-serif" font-size="2.8" fill="#111">50 mm Kontrollmass</text>"##,
+        margin + 52.0,
+        bar_y + 1.0
+    );
+    let _ = writeln!(s, "  </g>");
+    let _ = writeln!(s, "</svg>");
+    s
+}
+
+pub fn write_svg(doc: &Document, path: &Path) -> std::io::Result<()> {
+    fs::write(path, export_svg_string(doc))
+}
+
+/// Pure-Rust 1:1 millimeter multi-page PDF exporter (zero external dependencies):
+/// - Page 1: Base card spread with spine fold & color-coded glue-target areas
+/// - Page 2: All cut pieces shelf-packed with cut/mountain/valley lines & tab IDs
+pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
+    // A4 landscape (297 x 210 mm) or fit to spread if larger
+    let sheet_width_mm = (doc.card.spread_width_mm() + 24.0).max(297.0);
+    let sheet_height_mm = (doc.card.page_height_mm + 24.0).max(210.0);
+    let sheet_width_pt = sheet_width_mm * MM_TO_PT;
+    let sheet_height_pt = sheet_height_mm * MM_TO_PT;
+
+    let spread_w = doc.card.spread_width_mm();
+    let spread_h = doc.card.page_height_mm;
+    let ox = (sheet_width_mm - spread_w) * 0.5;
+    let oy = (sheet_height_mm - spread_h) * 0.5;
+    let spine_x = ox + doc.card.page_width_mm;
+    let tab_w = doc.card.glue_tab_width_mm;
+
+    // Page 1 content stream: base card + glue targets
+    let mut p1 = String::new();
+    let _ = writeln!(p1, "0.98 0.97 0.94 rg");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} {:.2} {:.2} re f",
+        ox * MM_TO_PT,
+        oy * MM_TO_PT,
+        spread_w * MM_TO_PT,
+        spread_h * MM_TO_PT
+    );
+    let _ = writeln!(p1, "0.1 0.1 0.1 RG 0.8 w [] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} {:.2} {:.2} re S",
+        ox * MM_TO_PT,
+        oy * MM_TO_PT,
+        spread_w * MM_TO_PT,
+        spread_h * MM_TO_PT
+    );
+    // Spine valley fold
+    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.7 w [6 3 2 3] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        spine_x * MM_TO_PT,
+        oy * MM_TO_PT,
+        spine_x * MM_TO_PT,
+        (oy + spread_h) * MM_TO_PT
+    );
+    // Glue targets
+    for m in &doc.mechanisms {
+        let (r, g, b) = m.color.to_pdf_rgb();
+        for gt in m.glue_targets_on_spread(tab_w) {
+            let _ = writeln!(p1, "{r:.3} {g:.3} {b:.3} RG 0.6 w [3 2] 0 d");
+            for (i, pt) in gt.quad.iter().enumerate() {
+                let px = (spine_x + pt.x) * MM_TO_PT;
+                let py = (oy + pt.y) * MM_TO_PT;
+                if i == 0 {
+                    let _ = write!(p1, "{px:.2} {py:.2} m ");
+                } else {
+                    let _ = write!(p1, "{px:.2} {py:.2} l ");
+                }
+            }
+            let _ = writeln!(p1, "h S");
+            let cx = gt.quad.iter().map(|p| spine_x + p.x).sum::<f64>() * 0.25 * MM_TO_PT;
+            let cy = gt.quad.iter().map(|p| oy + p.y).sum::<f64>() * 0.25 * MM_TO_PT;
+            let _ = writeln!(
+                p1,
+                "0.1 0.1 0.1 rg BT /F1 7 Tf {:.2} {:.2} Td ({}) Tj ET",
+                cx - 4.0,
+                cy - 2.5,
+                pdf_escape(&gt.label)
+            );
+        }
+    }
+    // Title & 50 mm scale bar
+    let _ = writeln!(
+        p1,
+        "0.1 0.1 0.1 rg BT /F1 9 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 1: Grundkarte]) Tj ET",
+        12.0 * MM_TO_PT,
+        (sheet_height_mm - 7.0) * MM_TO_PT,
+        pdf_escape(&doc.title)
+    );
+    let _ = writeln!(p1, "0.1 0.1 0.1 RG 1.0 w [] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        12.0 * MM_TO_PT,
+        6.0 * MM_TO_PT,
+        62.0 * MM_TO_PT,
+        6.0 * MM_TO_PT
+    );
+    let _ = writeln!(
+        p1,
+        "BT /F1 7 Tf {:.2} {:.2} Td (50 mm Kontrollmass) Tj ET",
+        64.0 * MM_TO_PT,
+        4.5 * MM_TO_PT
+    );
+
+    // Page 2 content stream: cut pieces
+    let packed = pack_pieces(doc, sheet_width_mm, 14.0, 10.0);
+    let mut p2 = String::new();
+    let _ = writeln!(
+        p2,
+        "0.1 0.1 0.1 rg BT /F1 9 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 2: Mechanismen]) Tj ET",
+        12.0 * MM_TO_PT,
+        (sheet_height_mm - 7.0) * MM_TO_PT,
+        pdf_escape(&doc.title)
+    );
+    for pp in &packed {
+        let px_off = pp.x;
+        let py_top = sheet_height_mm - pp.y - 6.0;
+        let _ = writeln!(
+            p2,
+            "0.2 0.2 0.2 rg BT /F1 8 Tf {:.2} {:.2} Td ({} [{}]) Tj ET",
+            px_off * MM_TO_PT,
+            (py_top + 2.0) * MM_TO_PT,
+            pdf_escape(&pp.piece.label),
+            pp.piece.id.0
+        );
+        for seg in &pp.piece.segments {
+            match seg.kind {
+                LineKind::Cut => {
+                    let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.8 w [] 0 d");
+                }
+                LineKind::Mountain => {
+                    let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.65 w [6 3] 0 d");
+                }
+                LineKind::Valley => {
+                    let _ = writeln!(p2, "0.15 0.38 0.92 RG 0.65 w [6 2.5 1.5 2.5] 0 d");
+                }
+                LineKind::GlueArea => continue,
+            }
+            let x1 = (px_off + seg.a.x) * MM_TO_PT;
+            let y1 = (py_top - seg.a.y) * MM_TO_PT;
+            let x2 = (px_off + seg.b.x) * MM_TO_PT;
+            let y2 = (py_top - seg.b.y) * MM_TO_PT;
+            let _ = writeln!(p2, "{x1:.2} {y1:.2} m {x2:.2} {y2:.2} l S");
+        }
+        for (pos, text) in &pp.piece.annotations {
+            let tx = (px_off + pos.x) * MM_TO_PT;
+            let ty = (py_top - pos.y) * MM_TO_PT;
+            let _ = writeln!(
+                p2,
+                "0.25 0.25 0.25 rg BT /F1 7 Tf {:.2} {:.2} Td ({}) Tj ET",
+                tx - 4.0,
+                ty - 2.5,
+                pdf_escape(text)
+            );
+        }
+    }
+
+    build_two_page_pdf(sheet_width_pt, sheet_height_pt, &p1, &p2)
+}
+
+pub fn write_pdf(doc: &Document, path: &Path) -> std::io::Result<()> {
+    fs::write(path, export_pdf_bytes(doc))
+}
+
+fn build_two_page_pdf(w_pt: f64, h_pt: f64, content1: &str, content2: &str) -> Vec<u8> {
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = vec![0usize];
+
+    let mut push_obj = |body: &str| {
+        offsets.push(pdf.len());
+        let id = offsets.len() - 1;
+        let _ = write!(pdf, "{id} 0 obj\n{body}\nendobj\n");
+    };
+
+    push_obj("<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    push_obj(&format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+    ));
+    push_obj(&format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>"
+    ));
+    push_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_obj(&format!(
+        "<< /Length {} >>\nstream\n{content1}endstream",
+        content1.len()
+    ));
+    push_obj(&format!(
+        "<< /Length {} >>\nstream\n{content2}endstream",
+        content2.len()
+    ));
+
+    let xref_pos = pdf.len();
+    let _ = writeln!(pdf, "xref\n0 {}", offsets.len());
+    let _ = writeln!(pdf, "0000000000 65535 f ");
+    for off in &offsets[1..] {
+        let _ = writeln!(pdf, "{off:010} 00000 n ");
+    }
+    let _ = writeln!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF",
+        offsets.len()
+    );
+    pdf
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn pdf_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}
+
+use std::io::Write as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_contains_expected_plotter_layers() {
+        let doc = Document::sample_stage_card();
+        let svg = export_svg_string(&doc);
+        assert!(svg.contains(r#"id="base-card""#));
+        assert!(svg.contains(r#"id="glue-targets""#));
+        assert!(svg.contains(r#"id="cut-lines""#));
+        assert!(svg.contains(r#"id="mountain-folds""#));
+        assert!(svg.contains(r#"id="valley-folds""#));
+        assert!(svg.contains("50 mm Kontrollmass"));
+    }
+
+    #[test]
+    fn pdf_header_and_trailer_are_valid() {
+        let doc = Document::sample_stage_card();
+        let bytes = export_pdf_bytes(&doc);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("%PDF-1.4\n"));
+        assert!(text.contains("/Count 2"));
+        assert!(text.contains("%%EOF"));
+    }
+}

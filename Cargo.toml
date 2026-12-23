@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/popcraft-math",
+    "crates/popcraft-core",
+    "crates/popcraft-io",
+    "crates/popcraft-viewport",
+    "crates/popcraft-cli",
+]
+exclude = [
+    # Built separately with crates.io GUI dependencies (eframe/wgpu + rfd):
+    #   cargo run --manifest-path crates/popcraft-app/Cargo.toml --release
+    "crates/popcraft-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["PopCraft Contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+doc_lazy_continuation = "allow"
+too_many_lines = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"

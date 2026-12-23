@@ -1,0 +1,5 @@
+/target
+/crates/popcraft-app/target
+Cargo.lock
+*.swp
+.DS_Store

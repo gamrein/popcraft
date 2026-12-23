@@ -1,0 +1,216 @@
+use popcraft_core::{CardSpec, Document, Mechanism, MechanismId, MechanismKind, Rgb};
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// Serializes a `Document` into the human-readable, self-contained `.popcraft` text format.
+pub fn serialize_project(doc: &Document) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "POPCRAFT_V1");
+    let _ = writeln!(s, "title={}", escape_field(&doc.title));
+    let _ = writeln!(
+        s,
+        "card={:.4},{:.4},{:.4},{:.4}",
+        doc.card.page_width_mm,
+        doc.card.page_height_mm,
+        doc.card.paper_thickness_mm,
+        doc.card.glue_tab_width_mm
+    );
+    for m in &doc.mechanisms {
+        let parent_str = m.parent.map_or_else(|| "none".to_string(), |p| p.0.to_string());
+        let color_str = format!("{},{},{}", m.color.r, m.color.g, m.color.b);
+        let name_esc = escape_field(&m.name);
+        match m.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                y_max,
+                depth,
+                height,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|box|{y_min:.4},{y_max:.4},{depth:.4},{height:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
+            MechanismKind::ParallelTent {
+                y_min,
+                y_max,
+                base_offset,
+                panel_len,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|tent|{y_min:.4},{y_max:.4},{base_offset:.4},{panel_len:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
+            MechanismKind::VFold {
+                y_origin,
+                alpha_deg,
+                beta_deg,
+                length,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|vfold|{y_origin:.4},{alpha_deg:.4},{beta_deg:.4},{length:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
+        }
+    }
+    s
+}
+
+/// Deserializes a `.popcraft` project string back into a `Document`.
+pub fn deserialize_project(input: &str) -> Result<Document, String> {
+    let mut lines = input.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let header = lines.next().ok_or("Leere Projektdatei")?;
+    if header != "POPCRAFT_V1" {
+        return Err(format!("Unbekanntes Projektformat: {header}"));
+    }
+
+    let mut title = "PopCraft Karte".to_string();
+    let mut card = CardSpec::default();
+    let mut mechanisms = Vec::new();
+    let mut max_id = 0u32;
+
+    for line in lines {
+        if let Some(val) = line.strip_prefix("title=") {
+            title = unescape_field(val);
+        } else if let Some(val) = line.strip_prefix("card=") {
+            let nums = parse_f64_list(val, 4)?;
+            card = CardSpec {
+                page_width_mm: nums[0],
+                page_height_mm: nums[1],
+                paper_thickness_mm: nums[2],
+                glue_tab_width_mm: nums[3],
+            };
+        } else if let Some(val) = line.strip_prefix("mech=") {
+            let parts: Vec<&str> = val.split('|').collect();
+            if parts.len() != 6 {
+                return Err(format!("Ungültige Mechanismus-Zeile: {line}"));
+            }
+            let id_num: u32 = parts[0]
+                .parse()
+                .map_err(|_| format!("Ungültige ID: {}", parts[0]))?;
+            max_id = max_id.max(id_num);
+            let parent = if parts[1] == "none" {
+                None
+            } else {
+                let pid: u32 = parts[1]
+                    .parse()
+                    .map_err(|_| format!("Ungültige Parent-ID: {}", parts[1]))?;
+                Some(MechanismId(pid))
+            };
+            let rgb_parts: Vec<u8> = parts[2]
+                .split(',')
+                .map(|c| c.parse::<u8>().map_err(|_| format!("Ungültige Farbe: {c}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            if rgb_parts.len() != 3 {
+                return Err(format!("Ungültiges RGB-Tripel: {}", parts[2]));
+            }
+            let name = unescape_field(parts[3]);
+            let nums = parse_f64_list(parts[5], 4)?;
+            let kind = match parts[4] {
+                "box" => MechanismKind::ParallelBox {
+                    y_min: nums[0],
+                    y_max: nums[1],
+                    depth: nums[2],
+                    height: nums[3],
+                },
+                "tent" => MechanismKind::ParallelTent {
+                    y_min: nums[0],
+                    y_max: nums[1],
+                    base_offset: nums[2],
+                    panel_len: nums[3],
+                },
+                "vfold" => MechanismKind::VFold {
+                    y_origin: nums[0],
+                    alpha_deg: nums[1],
+                    beta_deg: nums[2],
+                    length: nums[3],
+                },
+                other => return Err(format!("Unbekannter Mechanismus-Typ: {other}")),
+            };
+            mechanisms.push(Mechanism {
+                id: MechanismId(id_num),
+                name,
+                color: Rgb::new(rgb_parts[0], rgb_parts[1], rgb_parts[2]),
+                parent,
+                kind,
+            });
+        }
+    }
+
+    Ok(Document {
+        title,
+        card,
+        mechanisms,
+        next_id: max_id + 1,
+    })
+}
+
+pub fn write_project(doc: &Document, path: &Path) -> io::Result<()> {
+    fs::write(path, serialize_project(doc))
+}
+
+pub fn read_project(path: &Path) -> io::Result<Document> {
+    let text = fs::read_to_string(path)?;
+    deserialize_project(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn parse_f64_list(s: &str, expected: usize) -> Result<Vec<f64>, String> {
+    let vals: Vec<f64> = s
+        .split(',')
+        .map(|p| p.parse::<f64>().map_err(|_| format!("Ungültige Zahl: {p}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if vals.len() != expected {
+        return Err(format!("Erwartet {expected} Werte, erhalten {}", vals.len()));
+    }
+    Ok(vals)
+}
+
+fn escape_field(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\p")
+        .replace('\n', "\\n")
+}
+
+fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('p') => out.push('|'),
+                Some('n') => out.push('\n'),
+                Some('\\') | None => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_roundtrip_preserves_nesting_and_params() {
+        let doc = Document::sample_stage_card();
+        let text = serialize_project(&doc);
+        let loaded = deserialize_project(&text).expect("roundtrip parse should succeed");
+        assert_eq!(loaded.title, doc.title);
+        assert_eq!(loaded.mechanisms.len(), doc.mechanisms.len());
+        assert_eq!(loaded.mechanisms[3].parent, doc.mechanisms[3].parent);
+        assert_eq!(loaded.next_id, doc.next_id);
+    }
+}

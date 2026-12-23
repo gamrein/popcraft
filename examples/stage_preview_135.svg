@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="540" viewBox="0 0 840 540">
+  <rect width="100%" height="100%" fill="#1e2430"/>
+  <text x="18" y="28" font-family="sans-serif" font-size="14" font-weight="600" fill="#e5e9f0">Bühnen-Beispielkarte (180°) — Öffnungswinkel: 135°</text>
+  <polygon points="434.1,412.8 433.6,388.6 434.1,332.3 434.7,353.9" fill="#64907a" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="408.3,413.1 405.8,106.4 644.0,99.5 606.0,392.1" fill="#bebbb4" stroke="#94a3b8" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="392.7,403.0 434.1,412.8 434.7,353.9 391.6,345.1" fill="#4b685a" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="504.8,394.6 462.1,364.6 465.2,256.2 511.7,279.2" fill="#3a6599" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="446.9,400.6 504.8,394.6 511.7,279.2 449.1,283.8" fill="#4d79ae" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="407.0,252.7 457.5,241.7 463.8,178.9" fill="#854231" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="474.5,400.5 472.5,377.8 475.1,305.2 477.4,324.6" fill="#caa870" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="373.7,394.6 412.5,429.8 411.9,306.5 370.0,279.2" fill="#3a6599" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="412.5,429.8 446.9,400.6 449.1,283.8 411.9,306.5" fill="#5c90cf" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="407.0,252.7 369.8,194.9 457.5,241.7" fill="#af5f4a" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="433.4,391.6 474.5,400.5 477.4,324.6 434.1,317.0" fill="#8f7854" stroke="#111827" stroke-width="1.2" stroke-linejoin="round"/>
+  <polygon points="408.3,413.1 249.6,541.3 198.0,151.8 405.8,106.4" fill="#e1ddd6" stroke="#94a3b8" stroke-width="1.0" stroke-linejoin="round"/>
+</svg>

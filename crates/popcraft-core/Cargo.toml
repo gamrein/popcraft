@@ -1,0 +1,12 @@
+[package]
+name = "popcraft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+popcraft-math = { path = "../popcraft-math" }
+
+[lints]
+workspace = true

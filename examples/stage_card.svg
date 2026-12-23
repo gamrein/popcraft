@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="321.00mm" height="396.00mm" viewBox="0 0 321.00 396.00">
+  <rect width="100%" height="100%" fill="white"/>
+  <g id="base-card">
+    <rect x="12.00" y="12.00" width="297.00" height="210.00" fill="#faf7f0" stroke="#111" stroke-width="0.4"/>
+    <line x1="160.50" y1="12.00" x2="160.50" y2="222.00" stroke="#1d4ed8" stroke-width="0.35" stroke-dasharray="4 2 1 2"/>
+  </g>
+  <g id="glue-targets">
+    <polygon points="114.50,187.00 122.50,187.00 122.50,107.00 114.50,107.00" fill="#4c84c8" fill-opacity="0.22" stroke="#4c84c8" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="118.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">1L</text>
+    <polygon points="198.50,187.00 206.50,187.00 206.50,107.00 198.50,107.00" fill="#4c84c8" fill-opacity="0.22" stroke="#4c84c8" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="202.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">1R</text>
+    <polygon points="160.50,102.00 124.79,56.30 131.10,51.37 166.80,97.07" fill="#e07a5f" fill-opacity="0.22" stroke="#e07a5f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="145.80" y="76.69" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">2L</text>
+    <polygon points="160.50,102.00 196.21,56.30 189.90,51.37 154.20,97.07" fill="#e07a5f" fill-opacity="0.22" stroke="#e07a5f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="175.20" y="76.69" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">2R</text>
+    <polygon points="134.50,204.00 142.50,204.00 142.50,160.00 134.50,160.00" fill="#81b29a" fill-opacity="0.22" stroke="#81b29a" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="138.50" y="182.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">3L</text>
+    <polygon points="178.50,204.00 186.50,204.00 186.50,160.00 178.50,160.00" fill="#81b29a" fill-opacity="0.22" stroke="#81b29a" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="182.50" y="182.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">3R</text>
+    <polygon points="136.50,172.00 144.50,172.00 144.50,122.00 136.50,122.00" fill="#f2cc8f" fill-opacity="0.22" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="140.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">4L</text>
+    <polygon points="176.50,172.00 184.50,172.00 184.50,122.00 176.50,122.00" fill="#f2cc8f" fill-opacity="0.22" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
+    <text x="180.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">4R</text>
+  </g>
+  <g id="cut-lines">
+    <line x1="12.00" y1="234.00" x2="196.00" y2="234.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="196.00" y1="234.00" x2="196.00" y2="314.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="196.00" y1="314.00" x2="12.00" y2="314.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="12.00" y1="314.00" x2="12.00" y2="234.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="259.43" y1="240.78" x2="210.24" y2="271.52" stroke="#111" stroke-width="0.35"/>
+    <line x1="210.24" y1="271.52" x2="206.00" y2="264.74" stroke="#111" stroke-width="0.35"/>
+    <line x1="206.00" y1="264.74" x2="255.19" y2="292.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="255.19" y1="292.00" x2="304.37" y2="264.74" stroke="#111" stroke-width="0.35"/>
+    <line x1="304.37" y1="264.74" x2="300.13" y2="271.52" stroke="#111" stroke-width="0.35"/>
+    <line x1="300.13" y1="271.52" x2="250.95" y2="240.78" stroke="#111" stroke-width="0.35"/>
+    <line x1="250.95" y1="240.78" x2="255.19" y2="234.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="255.19" y1="234.00" x2="259.43" y2="240.78" stroke="#111" stroke-width="0.35"/>
+    <line x1="12.00" y1="324.00" x2="88.00" y2="324.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="88.00" y1="324.00" x2="88.00" y2="368.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="88.00" y1="368.00" x2="12.00" y2="368.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="12.00" y1="368.00" x2="12.00" y2="324.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="98.00" y1="324.00" x2="166.00" y2="324.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="166.00" y1="324.00" x2="166.00" y2="374.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="166.00" y1="374.00" x2="98.00" y2="374.00" stroke="#111" stroke-width="0.35"/>
+    <line x1="98.00" y1="374.00" x2="98.00" y2="324.00" stroke="#111" stroke-width="0.35"/>
+  </g>
+  <g id="mountain-folds">
+    <line x1="66.00" y1="234.00" x2="66.00" y2="314.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+    <line x1="104.00" y1="234.00" x2="104.00" y2="314.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+    <line x1="142.00" y1="234.00" x2="142.00" y2="314.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+    <line x1="255.19" y1="234.00" x2="255.19" y2="292.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+    <line x1="50.00" y1="324.00" x2="50.00" y2="368.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+    <line x1="132.00" y1="324.00" x2="132.00" y2="374.00" stroke="#dc2626" stroke-width="0.3" stroke-dasharray="3 1.5"/>
+  </g>
+  <g id="valley-folds">
+    <line x1="20.00" y1="234.00" x2="20.00" y2="314.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="188.00" y1="234.00" x2="188.00" y2="314.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="255.19" y1="234.00" x2="206.00" y2="264.74" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="255.19" y1="234.00" x2="304.37" y2="264.74" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="20.00" y1="324.00" x2="20.00" y2="368.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="80.00" y1="324.00" x2="80.00" y2="368.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="106.00" y1="324.00" x2="106.00" y2="374.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+    <line x1="158.00" y1="324.00" x2="158.00" y2="374.00" stroke="#2563eb" stroke-width="0.3" stroke-dasharray="3 1.2 0.8 1.2"/>
+  </g>
+  <g id="annotations">
+    <text x="12.00" y="232.50" font-family="sans-serif" font-size="3.0" fill="#333">Bühne (Box) (#1)</text>
+    <text x="16.00" y="274.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">1L</text>
+    <text x="192.00" y="274.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">1R</text>
+    <text x="206.00" y="232.50" font-family="sans-serif" font-size="3.0" fill="#333">Giebel (V-Fold) (#2)</text>
+    <text x="232.71" y="252.76" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">2L</text>
+    <text x="277.66" y="252.76" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">2R</text>
+    <text x="12.00" y="322.50" font-family="sans-serif" font-size="3.0" fill="#333">Vorderstufe (Tent) (#3)</text>
+    <text x="16.00" y="346.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">3L</text>
+    <text x="84.00" y="346.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">3R</text>
+    <text x="98.00" y="322.50" font-family="sans-serif" font-size="3.0" fill="#333">Dach auf Bühne (#4)</text>
+    <text x="102.00" y="349.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">4L</text>
+    <text x="162.00" y="349.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">4R</text>
+    <line x1="12.00" y1="390.00" x2="62.00" y2="390.00" stroke="#111" stroke-width="0.5"/>
+    <text x="64.00" y="391.00" font-family="sans-serif" font-size="2.8" fill="#111">50 mm Kontrollmass</text>
+  </g>
+</svg>

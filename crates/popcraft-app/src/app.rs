@@ -1,0 +1,652 @@
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2 as EguiVec2,
+};
+use popcraft_core::{
+    Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Panel3D, Rgb, Severity,
+};
+use popcraft_io::{pack_pieces, write_pdf, write_svg};
+use popcraft_math::Vec3;
+use popcraft_viewport::Camera3D;
+
+/// Root desktop application implementing `eframe::App` for PopCraft.
+pub struct PopCraftApp {
+    engine: CommandEngine,
+    selected: Option<MechanismId>,
+    open_angle_deg: f64,
+    playing: bool,
+    play_dir: f64,
+    camera: Camera3D,
+    sheet_zoom: f32,
+    sheet_pan: EguiVec2,
+    dark_mode: bool,
+    status_msg: String,
+    color_cursor: usize,
+}
+
+const PALETTE: [Rgb; 6] = [
+    Rgb::new(76, 132, 200),
+    Rgb::new(224, 122, 95),
+    Rgb::new(129, 178, 154),
+    Rgb::new(242, 204, 143),
+    Rgb::new(155, 114, 207),
+    Rgb::new(92, 184, 196),
+];
+
+impl PopCraftApp {
+    pub fn new() -> Self {
+        let doc = Document::sample_stage_card();
+        let selected = doc.mechanisms.first().map(|m| m.id);
+        Self {
+            engine: CommandEngine::new(doc),
+            selected,
+            open_angle_deg: 135.0,
+            playing: false,
+            play_dir: 1.0,
+            camera: Camera3D::default(),
+            sheet_zoom: 1.0,
+            sheet_pan: EguiVec2::ZERO,
+            dark_mode: true,
+            status_msg: "Bereit — Ziehen im 3D dreht die Ansicht, Slider steuert den Aufklappwinkel."
+                .to_string(),
+            color_cursor: 3,
+        }
+    }
+
+    fn next_color(&mut self) -> Rgb {
+        let c = PALETTE[self.color_cursor % PALETTE.len()];
+        self.color_cursor += 1;
+        c
+    }
+
+    fn export_pdf_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF (1:1 mm)", &["pdf"])
+            .set_file_name("popup_card.pdf")
+            .save_file()
+        {
+            match write_pdf(&self.engine.doc, &path) {
+                Ok(()) => self.status_msg = format!("PDF exportiert: {}", path.display()),
+                Err(err) => self.status_msg = format!("PDF-Fehler: {err}"),
+            }
+        }
+    }
+
+    fn export_svg_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG (Plotter-Layer)", &["svg"])
+            .set_file_name("popup_card.svg")
+            .save_file()
+        {
+            match write_svg(&self.engine.doc, &path) {
+                Ok(()) => self.status_msg = format!("SVG exportiert: {}", path.display()),
+                Err(err) => self.status_msg = format!("SVG-Fehler: {err}"),
+            }
+        }
+    }
+
+    fn save_project_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PopCraft Projekt", &["popcraft"])
+            .set_file_name("popup_card.popcraft")
+            .save_file()
+        {
+            match write_project(&self.engine.doc, &path) {
+                Ok(()) => self.status_msg = format!("Projekt gespeichert: {}", path.display()),
+                Err(err) => self.status_msg = format!("Speicherfehler: {err}"),
+            }
+        }
+    }
+
+    fn open_project_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PopCraft Projekt", &["popcraft"])
+            .pick_file()
+        {
+            match read_project(&path) {
+                Ok(doc) => {
+                    self.selected = doc.mechanisms.first().map(|m| m.id);
+                    self.engine = CommandEngine::new(doc);
+                    self.status_msg = format!("Projekt geladen: {}", path.display());
+                }
+                Err(err) => self.status_msg = format!("Ladefehler: {err}"),
+            }
+        }
+    }
+
+    fn draw_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.heading("PopCraft");
+            ui.separator();
+
+            let play_label = if self.playing { "⏸ Pause" } else { "▶ Animation" };
+            if ui.button(play_label).clicked() {
+                self.playing = !self.playing;
+            }
+
+            ui.label("Winkel:");
+            ui.add(
+                egui::Slider::new(&mut self.open_angle_deg, 0.0..=180.0)
+                    .suffix("°")
+                    .fixed_decimals(0),
+            );
+            for preset in [0.0_f64, 90.0, 135.0, 180.0] {
+                if ui.small_button(format!("{preset:.0}°")).clicked() {
+                    self.open_angle_deg = preset;
+                    self.playing = false;
+                }
+            }
+
+            ui.separator();
+            if ui.button("↶ Undo").clicked() {
+                let _ = self.engine.undo();
+            }
+            if ui.button("↷ Redo").clicked() {
+                let _ = self.engine.redo();
+            }
+
+            ui.separator();
+            if ui.button("Öffnen").clicked() {
+                self.open_project_dialog();
+            }
+            if ui.button("Speichern").clicked() {
+                self.save_project_dialog();
+            }
+            if ui.button("PDF 1:1").clicked() {
+                self.export_pdf_dialog();
+            }
+            if ui.button("SVG Plotter").clicked() {
+                self.export_svg_dialog();
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let theme_label = if self.dark_mode { "☀ Hell" } else { "🌙 Dunkel" };
+                if ui.button(theme_label).clicked() {
+                    self.dark_mode = !self.dark_mode;
+                    ctx.set_theme(if self.dark_mode {
+                        egui::Theme::Dark
+                    } else {
+                        egui::Theme::Light
+                    });
+                }
+            });
+        });
+    }
+
+    fn draw_inspector(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Kartenformat");
+            ui.add(
+                egui::Slider::new(&mut self.engine.doc.card.page_width_mm, 80.0..=260.0)
+                    .text("Seitenbreite (mm)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.engine.doc.card.page_height_mm, 100.0..=320.0)
+                    .text("Kartenhöhe (mm)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.engine.doc.card.glue_tab_width_mm, 4.0..=16.0)
+                    .text("Klebelasche (mm)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.engine.doc.card.paper_thickness_mm, 0.1..=1.2)
+                    .text("Papierdicke (mm)"),
+            );
+
+            ui.separator();
+            ui.heading("Mechanismus hinzufügen");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("+ Box (Parallel)").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Box {n}"),
+                        color: col,
+                        kind: MechanismKind::ParallelBox {
+                            y_min: 40.0,
+                            y_max: 100.0,
+                            depth: 30.0,
+                            height: 36.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
+                if ui.button("+ V-Fold").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("V-Fold {n}"),
+                        color: col,
+                        kind: MechanismKind::VFold {
+                            y_origin: 105.0,
+                            alpha_deg: 36.0,
+                            beta_deg: 56.0,
+                            length: 52.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
+                if ui.button("+ Zelt (Tent)").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Tent {n}"),
+                        color: col,
+                        kind: MechanismKind::ParallelTent {
+                            y_min: 20.0,
+                            y_max: 65.0,
+                            base_offset: 18.0,
+                            panel_len: 30.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
+            });
+
+            ui.separator();
+            ui.heading("Mechanismen");
+            let mut to_remove: Option<MechanismId> = None;
+            let box_parents: Vec<(MechanismId, String)> = self
+                .engine
+                .doc
+                .mechanisms
+                .iter()
+                .filter(|m| matches!(m.kind, MechanismKind::ParallelBox { .. }))
+                .map(|m| (m.id, format!("#{} {}", m.id.0, m.name)))
+                .collect();
+
+            for m in &self.engine.doc.mechanisms {
+                let is_sel = self.selected == Some(m.id);
+                let parent_tag = m
+                    .parent
+                    .map_or_else(String::new, |p| format!(" [auf #{}]", p.0));
+                ui.horizontal(|ui| {
+                    let swatch = Color32::from_rgb(m.color.r, m.color.g, m.color.b);
+                    ui.colored_label(swatch, "■");
+                    if ui
+                        .selectable_label(is_sel, format!("#{} {}{}", m.id.0, m.name, parent_tag))
+                        .clicked()
+                    {
+                        self.selected = Some(m.id);
+                    }
+                    if ui.small_button("✕").clicked() {
+                        to_remove = Some(m.id);
+                    }
+                });
+            }
+            if let Some(id) = to_remove {
+                self.engine.execute(Command::RemoveMechanism { id });
+                if self.selected == Some(id) {
+                    self.selected = self.engine.doc.mechanisms.first().map(|m| m.id);
+                }
+            }
+
+            if let Some(sel_id) = self.selected
+                && let Some(m) = self.engine.doc.mechanisms.iter_mut().find(|x| x.id == sel_id)
+            {
+                ui.separator();
+                ui.heading(format!("Parameter: {}", m.name));
+                let current_label = m.parent.map_or_else(
+                    || "Grundkarte".to_string(),
+                    |pid| format!("Auf Box #{}", pid.0),
+                );
+                egui::ComboBox::from_label("Montiert auf")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut m.parent, None, "Grundkarte");
+                        for (pid, label) in &box_parents {
+                            if *pid != sel_id {
+                                ui.selectable_value(&mut m.parent, Some(*pid), label);
+                            }
+                        }
+                    });
+                match &mut m.kind {
+                    MechanismKind::ParallelBox {
+                        y_min,
+                        y_max,
+                        depth,
+                        height,
+                    } => {
+                        ui.add(egui::Slider::new(y_min, 0.0..=250.0).text("y_min (mm)"));
+                        ui.add(egui::Slider::new(y_max, 5.0..=280.0).text("y_max (mm)"));
+                        ui.add(egui::Slider::new(depth, 8.0..=120.0).text("Tiefe (mm)"));
+                        ui.add(egui::Slider::new(height, 8.0..=120.0).text("Höhe (mm)"));
+                    }
+                    MechanismKind::ParallelTent {
+                        y_min,
+                        y_max,
+                        base_offset,
+                        panel_len,
+                    } => {
+                        ui.add(egui::Slider::new(y_min, 0.0..=250.0).text("y_min (mm)"));
+                        ui.add(egui::Slider::new(y_max, 5.0..=280.0).text("y_max (mm)"));
+                        ui.add(egui::Slider::new(base_offset, 5.0..=100.0).text("Abstand Falz (mm)"));
+                        ui.add(egui::Slider::new(panel_len, 8.0..=140.0).text("Schenkel (mm)"));
+                    }
+                    MechanismKind::VFold {
+                        y_origin,
+                        alpha_deg,
+                        beta_deg,
+                        length,
+                    } => {
+                        ui.add(egui::Slider::new(y_origin, 0.0..=260.0).text("Ursprung Y (mm)"));
+                        ui.add(egui::Slider::new(alpha_deg, 10.0..=80.0).text("Alpha (°)"));
+                        ui.add(egui::Slider::new(beta_deg, 15.0..=85.0).text("Beta (°)"));
+                        ui.add(egui::Slider::new(length, 15.0..=140.0).text("Länge (mm)"));
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.heading("Live-Validierung");
+            let issues = self.engine.doc.validate();
+            let collisions = self.engine.doc.check_collisions();
+            if issues.is_empty() && collisions.is_empty() {
+                ui.colored_label(
+                    Color32::from_rgb(74, 222, 128),
+                    "✓ OK — flach faltbar, kein Überstand, keine Kollision",
+                );
+            } else {
+                for issue in issues {
+                    let color = match issue.severity {
+                        Severity::Warning => Color32::from_rgb(251, 191, 36),
+                        Severity::Error => Color32::from_rgb(248, 113, 113),
+                    };
+                    ui.colored_label(color, format!("• {}", issue.message));
+                }
+                for col in collisions {
+                    ui.colored_label(
+                        Color32::from_rgb(251, 146, 60),
+                        format!("⚠ {}", col.message),
+                    );
+                }
+            }
+        });
+    }
+
+    fn draw_3d_viewport(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let resp = ui.allocate_rect(rect, Sense::drag());
+        if resp.dragged() {
+            let delta = resp.drag_delta();
+            self.camera.yaw_rad += f64::from(delta.x) * 0.008;
+            self.camera.pitch_rad = (self.camera.pitch_rad + f64::from(delta.y) * 0.008).clamp(-1.2, 1.2);
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                self.camera.distance = (self.camera.distance - f64::from(scroll) * 0.8).clamp(160.0, 950.0);
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        let bg = if self.dark_mode {
+            Color32::from_rgb(30, 36, 48)
+        } else {
+            Color32::from_rgb(232, 236, 242)
+        };
+        painter.rect_filled(rect, 0.0, bg);
+
+        let cx = f64::from(rect.center().x);
+        let cy = f64::from(rect.center().y) + 12.0;
+        let scale = (f64::from(rect.width().min(rect.height())) / 330.0).max(0.5);
+        let angle_rad = self.open_angle_deg.clamp(0.0, 180.0).to_radians();
+        let panels = self.engine.doc.evaluate_scene_3d(angle_rad);
+
+        let mut projected: Vec<Projected> = panels
+            .iter()
+            .map(|p| {
+                let mut sum_z = 0.0;
+                let mut pts = Vec::with_capacity(p.vertices.len());
+                for &v in &p.vertices {
+                    let (px, py, pz) = self.camera.project(v, cx, cy, scale);
+                    pts.push(Pos2::new(px as f32, py as f32));
+                    sum_z += pz;
+                }
+                let fill = shade_panel(p);
+                Projected {
+                    depth: sum_z / (p.vertices.len().max(1) as f64),
+                    is_base: p.is_base_page,
+                    fill: Color32::from_rgb(fill.r, fill.g, fill.b),
+                    pts,
+                }
+            })
+            .collect();
+        projected.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+
+        for panel in projected {
+            let stroke_col = if panel.is_base {
+                Color32::from_rgb(148, 163, 184)
+            } else {
+                Color32::from_rgb(17, 24, 39)
+            };
+            painter.add(Shape::convex_polygon(
+                panel.pts,
+                panel.fill,
+                Stroke::new(if panel.is_base { 1.0 } else { 1.2 }, stroke_col),
+            ));
+        }
+
+        // Draw spine axis line
+        let (x0, y0, _) = self.camera.project(Vec3::new(0.0, 0.0, 0.0), cx, cy, scale);
+        let (x1, y1, _) = self.camera.project(
+            Vec3::new(0.0, self.engine.doc.card.page_height_mm, 0.0),
+            cx,
+            cy,
+            scale,
+        );
+        painter.line_segment(
+            [Pos2::new(x0 as f32, y0 as f32), Pos2::new(x1 as f32, y1 as f32)],
+            Stroke::new(1.5, Color32::from_rgb(37, 99, 235)),
+        );
+
+        let text_col = if self.dark_mode {
+            Color32::from_rgb(229, 233, 240)
+        } else {
+            Color32::from_rgb(30, 41, 59)
+        };
+        painter.text(
+            rect.min + egui::vec2(12.0, 10.0),
+            Align2::LEFT_TOP,
+            format!("3D-Ansicht — {:.0}°", self.open_angle_deg),
+            FontId::proportional(14.0),
+            text_col,
+        );
+    }
+
+    fn draw_2d_viewport(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let resp = ui.allocate_rect(rect, Sense::drag());
+        if resp.dragged() {
+            self.sheet_pan += resp.drag_delta();
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let factor = (1.0 + scroll * 0.002).clamp(0.8, 1.25);
+                self.sheet_zoom = (self.sheet_zoom * factor).clamp(0.35, 5.0);
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        let bg = if self.dark_mode {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(242, 244, 247)
+        };
+        painter.rect_filled(rect, 0.0, bg);
+
+        let spread_w = self.engine.doc.card.spread_width_mm();
+        let spread_h = self.engine.doc.card.page_height_mm;
+        let fit_scale = ((f64::from(rect.width()) - 40.0) / spread_w.max(100.0))
+            .min((f64::from(rect.height()) - 140.0) / spread_h.max(100.0))
+            .max(0.5) as f32;
+        let px_per_mm = fit_scale * self.sheet_zoom;
+
+        let origin = rect.min + egui::vec2(20.0, 38.0) + self.sheet_pan;
+        let to_screen = |x_mm: f64, y_mm: f64| -> Pos2 {
+            origin + egui::vec2(x_mm as f32 * px_per_mm, y_mm as f32 * px_per_mm)
+        };
+
+        // Base card spread rect
+        let card_rect = Rect::from_min_max(to_screen(0.0, 0.0), to_screen(spread_w, spread_h));
+        painter.rect_filled(card_rect, 0.0, Color32::from_rgb(250, 247, 240));
+        painter.rect_stroke(
+            card_rect,
+            0.0,
+            Stroke::new(1.2, Color32::from_rgb(30, 30, 30)),
+            StrokeKind::Inside,
+        );
+
+        // Spine line
+        let half_w = self.engine.doc.card.page_width_mm;
+        painter.line_segment(
+            [to_screen(half_w, 0.0), to_screen(half_w, spread_h)],
+            Stroke::new(1.2, Color32::from_rgb(37, 99, 235)),
+        );
+
+        // Glue targets on base card
+        let tab_w = self.engine.doc.card.glue_tab_width_mm;
+        for m in &self.engine.doc.mechanisms {
+            for gt in m.glue_targets_on_spread(tab_w) {
+                let pts: Vec<Pos2> = gt
+                    .quad
+                    .iter()
+                    .map(|p| to_screen(half_w + p.x, spread_h - p.y))
+                    .collect();
+                let fill = Color32::from_rgba_unmultiplied(gt.color.r, gt.color.g, gt.color.b, 55);
+                let stroke = Stroke::new(1.0, Color32::from_rgb(gt.color.r, gt.color.g, gt.color.b));
+                painter.add(Shape::convex_polygon(pts.clone(), fill, stroke));
+                let cx = pts.iter().map(|p| p.x).sum::<f32>() * 0.25;
+                let cy = pts.iter().map(|p| p.y).sum::<f32>() * 0.25;
+                painter.text(
+                    Pos2::new(cx, cy),
+                    Align2::CENTER_CENTER,
+                    &gt.label,
+                    FontId::proportional(10.0),
+                    Color32::from_rgb(30, 30, 30),
+                );
+            }
+        }
+
+        // Packed cut pieces below the card
+        let parts_top_mm = spread_h + 14.0;
+        let packed = pack_pieces(&self.engine.doc, spread_w + 20.0, 0.0, 10.0);
+        for pp in &packed {
+            let ox = pp.x;
+            let oy = parts_top_mm + pp.y;
+            painter.text(
+                to_screen(ox, oy - 3.0),
+                Align2::LEFT_BOTTOM,
+                format!("{} (#{})", pp.piece.label, pp.piece.id.0),
+                FontId::proportional(10.0),
+                if self.dark_mode {
+                    Color32::from_rgb(203, 213, 225)
+                } else {
+                    Color32::from_rgb(30, 41, 59)
+                },
+            );
+            for seg in &pp.piece.segments {
+                let stroke = match seg.kind {
+                    LineKind::Cut => Stroke::new(
+                        1.2,
+                        if self.dark_mode {
+                            Color32::from_rgb(226, 232, 240)
+                        } else {
+                            Color32::from_rgb(17, 24, 39)
+                        },
+                    ),
+                    LineKind::Mountain => Stroke::new(1.1, Color32::from_rgb(220, 38, 38)),
+                    LineKind::Valley => Stroke::new(1.1, Color32::from_rgb(37, 99, 235)),
+                    LineKind::GlueArea => continue,
+                };
+                painter.line_segment(
+                    [
+                        to_screen(ox + seg.a.x, oy + seg.a.y),
+                        to_screen(ox + seg.b.x, oy + seg.b.y),
+                    ],
+                    stroke,
+                );
+            }
+        }
+
+        let text_col = if self.dark_mode {
+            Color32::from_rgb(229, 233, 240)
+        } else {
+            Color32::from_rgb(30, 41, 59)
+        };
+        painter.text(
+            rect.min + egui::vec2(12.0, 10.0),
+            Align2::LEFT_TOP,
+            "2D-Schnittbogen (Grundkarte + Klebeflächen + Teile)",
+            FontId::proportional(14.0),
+            text_col,
+        );
+    }
+}
+
+struct Projected {
+    depth: f64,
+    is_base: bool,
+    fill: Color32,
+    pts: Vec<Pos2>,
+}
+
+fn shade_panel(p: &Panel3D) -> Rgb {
+    let normal = if p.vertices.len() < 3 {
+        Vec3::Z
+    } else {
+        (p.vertices[1] - p.vertices[0])
+            .cross(p.vertices[2] - p.vertices[0])
+            .normalized()
+    };
+    let light = Vec3::new(0.45, 0.55, 0.70).normalized();
+    let factor = 0.58 + 0.42 * normal.dot(light).abs();
+    Rgb::new(
+        (f64::from(p.color.r) * factor).clamp(0.0, 255.0) as u8,
+        (f64::from(p.color.g) * factor).clamp(0.0, 255.0) as u8,
+        (f64::from(p.color.b) * factor).clamp(0.0, 255.0) as u8,
+    )
+}
+
+impl eframe::App for PopCraftApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        if self.playing {
+            let dt = f64::from(ctx.input(|i| i.predicted_dt)).clamp(0.0, 0.05);
+            self.open_angle_deg += self.play_dir * 45.0 * dt;
+            if self.open_angle_deg >= 180.0 {
+                self.open_angle_deg = 180.0;
+                self.play_dir = -1.0;
+            } else if self.open_angle_deg <= 0.0 {
+                self.open_angle_deg = 0.0;
+                self.play_dir = 1.0;
+            }
+            ctx.request_repaint();
+        }
+
+        egui::Panel::top("top_bar").show_inside(ui, |ui| {
+            self.draw_top_bar(ui, &ctx);
+        });
+
+        egui::Panel::bottom("status_bar").show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.status_msg);
+            });
+        });
+
+        egui::Panel::right("inspector")
+            .default_size(300.0)
+            .resizable(true)
+            .show_inside(ui, |ui| {
+                self.draw_inspector(ui);
+            });
+
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            let avail = ui.available_rect_before_wrap();
+            let half_w = avail.width() * 0.5;
+            let left_rect = Rect::from_min_max(avail.min, Pos2::new(avail.min.x + half_w - 2.0, avail.max.y));
+            let right_rect = Rect::from_min_max(Pos2::new(avail.min.x + half_w + 2.0, avail.min.y), avail.max);
+            self.draw_3d_viewport(ui, left_rect);
+            self.draw_2d_viewport(ui, right_rect);
+        });
+    }
+}

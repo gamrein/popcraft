@@ -1,0 +1,1105 @@
+use popcraft_math::{
+    Vec2, Vec3, base_page_point, solve_parallel_box_fold, solve_symmetric_parallel_fold,
+    solve_symmetric_vfold, triangles_intersect,
+};
+
+/// Unique identifier for a mechanism inside a card spread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MechanismId(pub u32);
+
+/// RGB color in 0..=255 for previews and identification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    pub fn to_hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
+    pub fn to_pdf_rgb(self) -> (f64, f64, f64) {
+        (
+            f64::from(self.r) / 255.0,
+            f64::from(self.g) / 255.0,
+            f64::from(self.b) / 255.0,
+        )
+    }
+}
+
+/// Physical dimensions of a single 180° bi-fold card spread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardSpec {
+    /// Width of ONE page (half of the unfolded spread), in mm.
+    pub page_width_mm: f64,
+    /// Height of the card, in mm.
+    pub page_height_mm: f64,
+    /// Cardstock thickness for caliper compensation, in mm.
+    pub paper_thickness_mm: f64,
+    /// Default width of glue flaps, in mm.
+    pub glue_tab_width_mm: f64,
+}
+
+impl Default for CardSpec {
+    fn default() -> Self {
+        Self {
+            // Classic A5 folded card (A4 unfolded spread: 297 x 210 mm)
+            page_width_mm: 148.5,
+            page_height_mm: 210.0,
+            paper_thickness_mm: 0.25,
+            glue_tab_width_mm: 8.0,
+        }
+    }
+}
+
+impl CardSpec {
+    pub fn spread_width_mm(&self) -> f64 {
+        self.page_width_mm * 2.0
+    }
+}
+
+/// Parametrized 180° pop-up mechanism types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MechanismKind {
+    /// Rigid 5-fold parallel box / riser / stage straddling the center gutter.
+    /// Stands straight up at 180° flat open and folds completely flat at 0°.
+    ParallelBox {
+        /// Bottom Y position along the spine (0 = bottom edge of card), in mm.
+        y_min: f64,
+        /// Top Y position along the spine, in mm.
+        y_max: f64,
+        /// Distance of the left/right glue lines from the spine, in mm.
+        depth: f64,
+        /// Vertical height rising above the base card at 180° open, in mm.
+        height: f64,
+    },
+    /// Symmetric 3-fold parallel tent / gable straddling the gutter.
+    /// If `panel_len > base_offset`, it remains raised even at 180° flat open.
+    ParallelTent {
+        y_min: f64,
+        y_max: f64,
+        base_offset: f64,
+        panel_len: f64,
+    },
+    /// Symmetric V-fold (beak / angled wall / wing) glued to both pages at the spine.
+    VFold {
+        /// Pivot Y coordinate on the central spine, in mm.
+        y_origin: f64,
+        /// Angle between each glue line on the base page and the spine (+Y), in degrees.
+        alpha_deg: f64,
+        /// Angle between each glue line and the central mountain fold (in flat strip), in degrees.
+        /// Must satisfy `beta_deg > alpha_deg` to pop outward at 180°.
+        beta_deg: f64,
+        /// Length of the glue hinge / central fold, in mm.
+        length: f64,
+    },
+}
+
+/// A single placed pop-up mechanism.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mechanism {
+    pub id: MechanismId,
+    pub name: String,
+    pub color: Rgb,
+    /// Optional parent `ParallelBox` onto whose top deck this mechanism is glued.
+    pub parent: Option<MechanismId>,
+    pub kind: MechanismKind,
+}
+
+/// Fold line classification following FoldCraft conventions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Cut,
+    Mountain,
+    Valley,
+    GlueArea,
+}
+
+/// A 2D line segment on a pattern sheet (mm).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Segment2D {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub kind: LineKind,
+}
+
+/// A flat 2D pattern piece to be cut out and glued onto the base card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutPiece2D {
+    pub id: MechanismId,
+    pub label: String,
+    pub color: Rgb,
+    /// Outer polygon (in local piece coordinates starting at `(0, 0)`).
+    pub width: f64,
+    pub height: f64,
+    pub segments: Vec<Segment2D>,
+    /// Text labels for glue tabs (`(position, text)`).
+    pub annotations: Vec<(Vec2, String)>,
+}
+
+/// A glue-target strip printed/marked directly on the base card spread.
+/// Spread coordinates: X in `[-page_width, +page_width]` (0 = spine), Y in `[0, page_height]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlueTarget2D {
+    pub id: MechanismId,
+    pub label: String,
+    pub color: Rgb,
+    pub quad: [Vec2; 4],
+}
+
+/// A 3D polygon panel for viewport rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel3D {
+    pub vertices: Vec<Vec3>,
+    pub color: Rgb,
+    pub label: String,
+    pub is_base_page: bool,
+}
+
+impl Mechanism {
+    /// Evaluates the 3D panels of this mechanism at card opening angle `open_angle_rad`.
+    pub fn evaluate_3d(&self, open_angle_rad: f64) -> Vec<Panel3D> {
+        let mut panels = Vec::with_capacity(4);
+        match self.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                y_max,
+                depth,
+                height,
+            } => {
+                let s0 = solve_parallel_box_fold(depth, height, y_min, open_angle_rad);
+                let s1 = solve_parallel_box_fold(depth, height, y_max, open_angle_rad);
+                let wall_col = self.color;
+                let deck_col = Rgb::new(
+                    wall_col.r.saturating_add(24),
+                    wall_col.g.saturating_add(24),
+                    wall_col.b.saturating_add(24),
+                );
+                // Left riser wall
+                panels.push(Panel3D {
+                    vertices: vec![s0.left_base, s0.left_top, s1.left_top, s1.left_base],
+                    color: wall_col,
+                    label: format!("{} L-Wand", self.name),
+                    is_base_page: false,
+                });
+                // Left top deck
+                panels.push(Panel3D {
+                    vertices: vec![s0.left_top, s0.center_top, s1.center_top, s1.left_top],
+                    color: deck_col,
+                    label: format!("{} L-Deck", self.name),
+                    is_base_page: false,
+                });
+                // Right top deck
+                panels.push(Panel3D {
+                    vertices: vec![s0.center_top, s0.right_top, s1.right_top, s1.center_top],
+                    color: deck_col,
+                    label: format!("{} R-Deck", self.name),
+                    is_base_page: false,
+                });
+                // Right riser wall
+                panels.push(Panel3D {
+                    vertices: vec![s0.right_top, s0.right_base, s1.right_base, s1.right_top],
+                    color: wall_col,
+                    label: format!("{} R-Wand", self.name),
+                    is_base_page: false,
+                });
+            }
+            MechanismKind::ParallelTent {
+                y_min,
+                y_max,
+                base_offset,
+                panel_len,
+            } => {
+                let s0 = solve_symmetric_parallel_fold(base_offset, panel_len, y_min, open_angle_rad);
+                let s1 = solve_symmetric_parallel_fold(base_offset, panel_len, y_max, open_angle_rad);
+                let shade = Rgb::new(
+                    self.color.r.saturating_sub(18),
+                    self.color.g.saturating_sub(18),
+                    self.color.b.saturating_sub(18),
+                );
+                panels.push(Panel3D {
+                    vertices: vec![s0.left_base, s0.apex, s1.apex, s1.left_base],
+                    color: self.color,
+                    label: format!("{} L", self.name),
+                    is_base_page: false,
+                });
+                panels.push(Panel3D {
+                    vertices: vec![s0.apex, s0.right_base, s1.right_base, s1.apex],
+                    color: shade,
+                    label: format!("{} R", self.name),
+                    is_base_page: false,
+                });
+            }
+            MechanismKind::VFold {
+                y_origin,
+                alpha_deg,
+                beta_deg,
+                length,
+            } => {
+                let s = solve_symmetric_vfold(
+                    y_origin,
+                    alpha_deg.to_radians(),
+                    beta_deg.to_radians(),
+                    length,
+                    open_angle_rad,
+                );
+                let shade = Rgb::new(
+                    self.color.r.saturating_sub(20),
+                    self.color.g.saturating_sub(20),
+                    self.color.b.saturating_sub(20),
+                );
+                panels.push(Panel3D {
+                    vertices: vec![s.origin, s.left_glue_end, s.center_fold_end],
+                    color: self.color,
+                    label: format!("{} L", self.name),
+                    is_base_page: false,
+                });
+                panels.push(Panel3D {
+                    vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
+                    color: shade,
+                    label: format!("{} R", self.name),
+                    is_base_page: false,
+                });
+            }
+        }
+        panels
+    }
+
+    /// Generates the flat 2D cut-and-fold pattern piece (in local coordinates, mm).
+    pub fn cut_piece_2d(&self, tab_w: f64) -> CutPiece2D {
+        let mut segments = Vec::new();
+        let mut annotations = Vec::new();
+        match self.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                y_max,
+                depth,
+                height,
+            } => {
+                let h = (y_max - y_min).max(1.0);
+                let total_w = tab_w + height + depth + depth + height + tab_w;
+                let x0 = 0.0;
+                let x1 = tab_w;
+                let x2 = x1 + height;
+                let x3 = x2 + depth;
+                let x4 = x3 + depth;
+                let x5 = x4 + height;
+                let x6 = total_w;
+
+                // Outer cut boundary
+                segments.push(Segment2D { a: Vec2::new(x0, 0.0), b: Vec2::new(x6, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(x6, 0.0), b: Vec2::new(x6, h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(x6, h), b: Vec2::new(x0, h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(x0, h), b: Vec2::new(x0, 0.0), kind: LineKind::Cut });
+
+                // Internal fold lines
+                segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, h), kind: LineKind::Valley });
+                segments.push(Segment2D { a: Vec2::new(x2, 0.0), b: Vec2::new(x2, h), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, h), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x4, 0.0), b: Vec2::new(x4, h), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x5, 0.0), b: Vec2::new(x5, h), kind: LineKind::Valley });
+
+                annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(x5 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: total_w,
+                    height: h,
+                    segments,
+                    annotations,
+                }
+            }
+            MechanismKind::ParallelTent {
+                y_min,
+                y_max,
+                panel_len,
+                ..
+            } => {
+                let h = (y_max - y_min).max(1.0);
+                let total_w = tab_w + panel_len + panel_len + tab_w;
+                let x1 = tab_w;
+                let x2 = x1 + panel_len;
+                let x3 = x2 + panel_len;
+
+                segments.push(Segment2D { a: Vec2::new(0.0, 0.0), b: Vec2::new(total_w, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(total_w, 0.0), b: Vec2::new(total_w, h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(total_w, h), b: Vec2::new(0.0, h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, h), b: Vec2::new(0.0, 0.0), kind: LineKind::Cut });
+
+                segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, h), kind: LineKind::Valley });
+                segments.push(Segment2D { a: Vec2::new(x2, 0.0), b: Vec2::new(x2, h), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, h), kind: LineKind::Valley });
+
+                annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(x3 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: total_w,
+                    height: h,
+                    segments,
+                    annotations,
+                }
+            }
+            MechanismKind::VFold {
+                beta_deg, length, ..
+            } => {
+                let beta = beta_deg.to_radians().clamp(0.1, 1.45);
+                let (sb, cb) = beta.sin_cos();
+                let apex = Vec2::new(tab_w + length * sb, 0.0);
+                let left_end = Vec2::new(tab_w, length * cb);
+                let right_end = Vec2::new(tab_w + 2.0 * length * sb, length * cb);
+                let center_end = Vec2::new(apex.x, length);
+
+                // Glue tab outer corners perpendicular to each glue edge
+                let l_dir = (left_end - apex).normalized();
+                let l_n = Vec2::new(-l_dir.y, l_dir.x);
+                let lt0 = apex - l_n * tab_w;
+                let lt1 = left_end - l_n * tab_w;
+
+                let r_dir = (right_end - apex).normalized();
+                let r_n = Vec2::new(r_dir.y, -r_dir.x);
+                let rt0 = apex - r_n * tab_w;
+                let rt1 = right_end - r_n * tab_w;
+
+                let pts = [apex, left_end, center_end, right_end, lt0, lt1, rt0, rt1];
+                let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                let min_y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+                let shift = |p: Vec2| Vec2::new(p.x - min_x, p.y - min_y);
+
+                let a = shift(apex);
+                let le = shift(left_end);
+                let re = shift(right_end);
+                let ce = shift(center_end);
+                let lt0s = shift(lt0);
+                let lt1s = shift(lt1);
+                let rt0s = shift(rt0);
+                let rt1s = shift(rt1);
+
+                // Outer cut contour
+                segments.push(Segment2D { a: lt0s, b: lt1s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: lt1s, b: le, kind: LineKind::Cut });
+                segments.push(Segment2D { a: le, b: ce, kind: LineKind::Cut });
+                segments.push(Segment2D { a: ce, b: re, kind: LineKind::Cut });
+                segments.push(Segment2D { a: re, b: rt1s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: rt1s, b: rt0s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: rt0s, b: a, kind: LineKind::Cut });
+                segments.push(Segment2D { a, b: lt0s, kind: LineKind::Cut });
+
+                // Fold lines
+                segments.push(Segment2D { a, b: le, kind: LineKind::Valley });
+                segments.push(Segment2D { a, b: re, kind: LineKind::Valley });
+                segments.push(Segment2D { a, b: ce, kind: LineKind::Mountain });
+
+                annotations.push(((lt0s + lt1s + a + le) * 0.25, format!("{}L", self.id.0)));
+                annotations.push(((rt0s + rt1s + a + re) * 0.25, format!("{}R", self.id.0)));
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: max_x - min_x,
+                    height: max_y - min_y,
+                    segments,
+                    annotations,
+                }
+            }
+        }
+    }
+
+    /// Generates the left and right glue-target strips directly on the unfolded base card spread.
+    /// Coordinates: X in `[-page_width, +page_width]` (0 = spine), Y in `[0, page_height]`.
+    pub fn glue_targets_on_spread(&self, tab_w: f64) -> Vec<GlueTarget2D> {
+        match self.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                y_max,
+                depth,
+                ..
+            } => vec![
+                GlueTarget2D {
+                    id: self.id,
+                    label: format!("{}L", self.id.0),
+                    color: self.color,
+                    quad: [
+                        Vec2::new(-depth - tab_w, y_min),
+                        Vec2::new(-depth, y_min),
+                        Vec2::new(-depth, y_max),
+                        Vec2::new(-depth - tab_w, y_max),
+                    ],
+                },
+                GlueTarget2D {
+                    id: self.id,
+                    label: format!("{}R", self.id.0),
+                    color: self.color,
+                    quad: [
+                        Vec2::new(depth, y_min),
+                        Vec2::new(depth + tab_w, y_min),
+                        Vec2::new(depth + tab_w, y_max),
+                        Vec2::new(depth, y_max),
+                    ],
+                },
+            ],
+            MechanismKind::ParallelTent {
+                y_min,
+                y_max,
+                base_offset,
+                ..
+            } => vec![
+                GlueTarget2D {
+                    id: self.id,
+                    label: format!("{}L", self.id.0),
+                    color: self.color,
+                    quad: [
+                        Vec2::new(-base_offset - tab_w, y_min),
+                        Vec2::new(-base_offset, y_min),
+                        Vec2::new(-base_offset, y_max),
+                        Vec2::new(-base_offset - tab_w, y_max),
+                    ],
+                },
+                GlueTarget2D {
+                    id: self.id,
+                    label: format!("{}R", self.id.0),
+                    color: self.color,
+                    quad: [
+                        Vec2::new(base_offset, y_min),
+                        Vec2::new(base_offset + tab_w, y_min),
+                        Vec2::new(base_offset + tab_w, y_max),
+                        Vec2::new(base_offset, y_max),
+                    ],
+                },
+            ],
+            MechanismKind::VFold {
+                y_origin,
+                alpha_deg,
+                length,
+                ..
+            } => {
+                let alpha = alpha_deg.to_radians();
+                let (sa, ca) = alpha.sin_cos();
+                let p0 = Vec2::new(0.0, y_origin);
+                let l_end = Vec2::new(-sa * length, y_origin + ca * length);
+                let r_end = Vec2::new(sa * length, y_origin + ca * length);
+
+                let l_dir = (l_end - p0).normalized();
+                let l_n = Vec2::new(l_dir.y, -l_dir.x); // outward from apex
+                let r_dir = (r_end - p0).normalized();
+                let r_n = Vec2::new(-r_dir.y, r_dir.x);
+
+                vec![
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}L", self.id.0),
+                        color: self.color,
+                        quad: [p0, l_end, l_end + l_n * tab_w, p0 + l_n * tab_w],
+                    },
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}R", self.id.0),
+                        color: self.color,
+                        quad: [p0, r_end, r_end + r_n * tab_w, p0 + r_n * tab_w],
+                    },
+                ]
+            }
+        }
+    }
+}
+
+/// Severity of a live validation finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+/// Validation finding reported by the flat-foldability & overhang checker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidationIssue {
+    pub mechanism_id: MechanismId,
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// Pairwise 3D collision detected during the 0°..=180° opening sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollisionFinding {
+    pub a: MechanismId,
+    pub b: MechanismId,
+    pub angle_deg: f64,
+    pub message: String,
+}
+
+/// Pure-data PopCraft card document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    pub title: String,
+    pub card: CardSpec,
+    pub mechanisms: Vec<Mechanism>,
+    pub next_id: u32,
+}
+
+impl Document {
+    pub fn new(title: impl Into<String>, card: CardSpec) -> Self {
+        Self {
+            title: title.into(),
+            card,
+            mechanisms: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    /// Creates a starter demo card showcasing a 180° parallel box stage, a nested roof tent
+    /// mounted on top of the box, a rear V-fold peak, and a front step tent.
+    pub fn sample_stage_card() -> Self {
+        let mut doc = Self::new("Bühnen-Beispielkarte (180°)", CardSpec::default());
+        let stage_id = doc.add_mechanism(
+            "Bühne (Box)",
+            Rgb::new(76, 132, 200),
+            MechanismKind::ParallelBox {
+                y_min: 35.0,
+                y_max: 115.0,
+                depth: 38.0,
+                height: 46.0,
+            },
+        );
+        doc.add_mechanism(
+            "Giebel (V-Fold)",
+            Rgb::new(224, 122, 95),
+            MechanismKind::VFold {
+                y_origin: 120.0,
+                alpha_deg: 38.0,
+                beta_deg: 58.0,
+                length: 58.0,
+            },
+        );
+        doc.add_mechanism(
+            "Vorderstufe (Tent)",
+            Rgb::new(129, 178, 154),
+            MechanismKind::ParallelTent {
+                y_min: 18.0,
+                y_max: 62.0,
+                base_offset: 18.0,
+                panel_len: 30.0,
+            },
+        );
+        doc.add_child_mechanism(
+            "Dach auf Bühne",
+            Rgb::new(242, 204, 143),
+            Some(stage_id),
+            MechanismKind::ParallelTent {
+                y_min: 50.0,
+                y_max: 100.0,
+                base_offset: 16.0,
+                panel_len: 26.0,
+            },
+        );
+        doc
+    }
+
+    pub fn add_mechanism(
+        &mut self,
+        name: impl Into<String>,
+        color: Rgb,
+        kind: MechanismKind,
+    ) -> MechanismId {
+        self.add_child_mechanism(name, color, None, kind)
+    }
+
+    pub fn add_child_mechanism(
+        &mut self,
+        name: impl Into<String>,
+        color: Rgb,
+        parent: Option<MechanismId>,
+        kind: MechanismKind,
+    ) -> MechanismId {
+        let id = MechanismId(self.next_id);
+        self.next_id += 1;
+        self.mechanisms.push(Mechanism {
+            id,
+            name: name.into(),
+            color,
+            parent,
+            kind,
+        });
+        id
+    }
+
+    pub fn remove_mechanism(&mut self, id: MechanismId) -> Option<Mechanism> {
+        let idx = self.mechanisms.iter().position(|m| m.id == id)?;
+        let removed = self.mechanisms.remove(idx);
+        // Detach any children referencing the removed mechanism
+        for m in &mut self.mechanisms {
+            if m.parent == Some(id) {
+                m.parent = None;
+            }
+        }
+        Some(removed)
+    }
+
+    /// Computes the cumulative Z offset (mm) for a mechanism mounted on one or more
+    /// parent `ParallelBox` decks, including paper caliper compensation.
+    pub fn parent_z_offset(&self, id: MechanismId) -> f64 {
+        let mut z = 0.0;
+        let mut cur = self.mechanisms.iter().find(|m| m.id == id).and_then(|m| m.parent);
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if guard > self.mechanisms.len() {
+                break;
+            }
+            guard += 1;
+            let Some(parent_m) = self.mechanisms.iter().find(|m| m.id == pid) else {
+                break;
+            };
+            if let MechanismKind::ParallelBox { height, .. } = parent_m.kind {
+                z += height + self.card.paper_thickness_mm;
+            }
+            cur = parent_m.parent;
+        }
+        z
+    }
+
+    /// Evaluates the 3D panels of a single mechanism in world coordinates (including parent offset).
+    pub fn evaluate_mechanism_3d(&self, m: &Mechanism, open_angle_rad: f64) -> Vec<Panel3D> {
+        let z_off = self.parent_z_offset(m.id);
+        let mut panels = m.evaluate_3d(open_angle_rad);
+        if z_off.abs() > 1e-9 {
+            for p in &mut panels {
+                for v in &mut p.vertices {
+                    v.z += z_off;
+                }
+            }
+        }
+        panels
+    }
+
+    /// Evaluates the full 3D scene (left base page + right base page + all mechanisms)
+    /// at card opening angle `open_angle_rad`.
+    pub fn evaluate_scene_3d(&self, open_angle_rad: f64) -> Vec<Panel3D> {
+        let w = self.card.page_width_mm;
+        let h = self.card.page_height_mm;
+        let paper_color = Rgb::new(244, 240, 232);
+        let mut panels = vec![
+            Panel3D {
+                vertices: vec![
+                    base_page_point(false, 0.0, 0.0, open_angle_rad),
+                    base_page_point(false, w, 0.0, open_angle_rad),
+                    base_page_point(false, w, h, open_angle_rad),
+                    base_page_point(false, 0.0, h, open_angle_rad),
+                ],
+                color: paper_color,
+                label: "Linke Seite".to_string(),
+                is_base_page: true,
+            },
+            Panel3D {
+                vertices: vec![
+                    base_page_point(true, 0.0, 0.0, open_angle_rad),
+                    base_page_point(true, 0.0, h, open_angle_rad),
+                    base_page_point(true, w, h, open_angle_rad),
+                    base_page_point(true, w, 0.0, open_angle_rad),
+                ],
+                color: paper_color,
+                label: "Rechte Seite".to_string(),
+                is_base_page: true,
+            },
+        ];
+
+        for m in &self.mechanisms {
+            panels.extend(self.evaluate_mechanism_3d(m, open_angle_rad));
+        }
+        panels
+    }
+
+    /// Sweeps opening angles from 10° to 180° (in 10° steps) and detects pairs of mechanisms
+    /// whose 3D panels properly cross each other.
+    pub fn check_collisions(&self) -> Vec<CollisionFinding> {
+        let mut findings = Vec::new();
+        let n = self.mechanisms.len();
+        if n < 2 {
+            return findings;
+        }
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let a = &self.mechanisms[i];
+                let b = &self.mechanisms[j];
+                // Skip direct parent-child pair (grazing hinge contact is expected)
+                if a.parent == Some(b.id) || b.parent == Some(a.id) {
+                    continue;
+                }
+                let mut hit_angle: Option<f64> = None;
+                for deg in (10..=180).step_by(10) {
+                    let theta = f64::from(deg).to_radians();
+                    let pa = self.evaluate_mechanism_3d(a, theta);
+                    let pb = self.evaluate_mechanism_3d(b, theta);
+                    if panels_collide(&pa, &pb) {
+                        hit_angle = Some(f64::from(deg));
+                        break;
+                    }
+                }
+                if let Some(angle_deg) = hit_angle {
+                    findings.push(CollisionFinding {
+                        a: a.id,
+                        b: b.id,
+                        angle_deg,
+                        message: format!(
+                            "Kollision zwischen \"{}\" und \"{}\" ab ca. {angle_deg:.0}°.",
+                            a.name, b.name
+                        ),
+                    });
+                }
+            }
+        }
+        findings
+    }
+
+    /// Validates flat-foldability (`theta = 0`), overhang outside closed card edges,
+    /// and mechanism parameter bounds.
+    pub fn validate(&self) -> Vec<ValidationIssue> {
+        let mut issues = Vec::new();
+        let w = self.card.page_width_mm;
+        let h = self.card.page_height_mm;
+        let eps = 0.05;
+
+        for m in &self.mechanisms {
+            match m.kind {
+                MechanismKind::ParallelBox {
+                    y_min,
+                    y_max,
+                    depth,
+                    height,
+                } => {
+                    if y_max <= y_min {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: y_max muss größer als y_min sein.", m.name),
+                        });
+                    }
+                    if depth + height > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: Überstand im zugeklappten Zustand ({:.1} mm > Kartenbreite {:.1} mm).",
+                                m.name,
+                                depth + height,
+                                w
+                            ),
+                        });
+                    }
+                    if y_min < -eps || y_max > h + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!("{}: ragt über obere/untere Kartenkante hinaus.", m.name),
+                        });
+                    }
+                }
+                MechanismKind::ParallelTent {
+                    y_min,
+                    y_max,
+                    base_offset,
+                    panel_len,
+                } => {
+                    if y_max <= y_min {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: y_max muss größer als y_min sein.", m.name),
+                        });
+                    }
+                    if panel_len + eps < base_offset {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: panel_len ({:.1} mm) < base_offset ({:.1} mm) – reißt bei 180°.",
+                                m.name, panel_len, base_offset
+                            ),
+                        });
+                    }
+                    if base_offset + panel_len > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: Überstand zugeklappt ({:.1} mm > {:.1} mm).",
+                                m.name,
+                                base_offset + panel_len,
+                                w
+                            ),
+                        });
+                    }
+                    if y_min < -eps || y_max > h + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!("{}: ragt über obere/untere Kartenkante hinaus.", m.name),
+                        });
+                    }
+                }
+                MechanismKind::VFold {
+                    y_origin,
+                    alpha_deg,
+                    beta_deg,
+                    length,
+                } => {
+                    if beta_deg < alpha_deg - eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: beta ({:.1}°) < alpha ({:.1}°) – V-Fold kann nicht auf 180° öffnen.",
+                                m.name, beta_deg, alpha_deg
+                            ),
+                        });
+                    }
+                    // When closed flat (theta = 0), center fold aligns with Y-Z plane: check overhang
+                    let closed = solve_symmetric_vfold(
+                        y_origin,
+                        alpha_deg.to_radians(),
+                        beta_deg.to_radians(),
+                        length,
+                        0.0,
+                    );
+                    if closed.center_fold_end.z > w + eps
+                        || closed.center_fold_end.y > h + eps
+                        || closed.center_fold_end.y < -eps
+                        || closed.left_glue_end.y > h + eps
+                        || closed.left_glue_end.y < -eps
+                    {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: ragt im zugeklappten Zustand über den Kartenrand hinaus.",
+                                m.name
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        issues
+    }
+}
+
+fn panel_triangles(p: &Panel3D) -> Vec<[Vec3; 3]> {
+    let mut tris = Vec::new();
+    if p.vertices.len() >= 3 {
+        for i in 1..(p.vertices.len() - 1) {
+            tris.push([p.vertices[0], p.vertices[i], p.vertices[i + 1]]);
+        }
+    }
+    tris
+}
+
+fn panels_collide(a: &[Panel3D], b: &[Panel3D]) -> bool {
+    for pa in a {
+        let ta = panel_triangles(pa);
+        for pb in b {
+            let tb = panel_triangles(pb);
+            for &tri_a in &ta {
+                for &tri_b in &tb {
+                    if triangles_intersect(tri_a, tri_b, 0.1) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Undo/Redo command engine mirroring FoldCraft's engine-first architecture.
+#[derive(Debug, Clone)]
+pub enum Command {
+    AddMechanism {
+        name: String,
+        color: Rgb,
+        kind: MechanismKind,
+    },
+    AddChildMechanism {
+        name: String,
+        color: Rgb,
+        parent: Option<MechanismId>,
+        kind: MechanismKind,
+    },
+    RemoveMechanism {
+        id: MechanismId,
+    },
+}
+
+#[derive(Debug)]
+pub struct CommandEngine {
+    pub doc: Document,
+    undo_stack: Vec<Document>,
+    redo_stack: Vec<Document>,
+}
+
+impl CommandEngine {
+    pub fn new(doc: Document) -> Self {
+        Self {
+            doc,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn execute(&mut self, cmd: Command) {
+        self.undo_stack.push(self.doc.clone());
+        self.redo_stack.clear();
+        match cmd {
+            Command::AddMechanism { name, color, kind } => {
+                self.doc.add_mechanism(name, color, kind);
+            }
+            Command::AddChildMechanism {
+                name,
+                color,
+                parent,
+                kind,
+            } => {
+                self.doc.add_child_mechanism(name, color, parent, kind);
+            }
+            Command::RemoveMechanism { id } => {
+                self.doc.remove_mechanism(id);
+            }
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.doc, prev);
+        self.redo_stack.push(current);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.doc, next);
+        self.undo_stack.push(current);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_stage_card_is_valid_with_no_errors() {
+        let doc = Document::sample_stage_card();
+        let issues = doc.validate();
+        assert!(
+            issues.is_empty(),
+            "unexpected validation issues: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn overhang_and_bad_vfold_are_detected() {
+        let mut doc = Document::new("Test", CardSpec::default());
+        doc.add_mechanism(
+            "Zu breit",
+            Rgb::new(200, 50, 50),
+            MechanismKind::ParallelBox {
+                y_min: 10.0,
+                y_max: 50.0,
+                depth: 100.0,
+                height: 80.0,
+            },
+        );
+        doc.add_mechanism(
+            "Klemmt",
+            Rgb::new(200, 50, 50),
+            MechanismKind::VFold {
+                y_origin: 60.0,
+                alpha_deg: 50.0,
+                beta_deg: 30.0,
+                length: 40.0,
+            },
+        );
+        let issues = doc.validate();
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning));
+        assert!(issues.iter().any(|i| i.severity == Severity::Error));
+    }
+
+    #[test]
+    fn command_engine_undo_redo() {
+        let mut engine = CommandEngine::new(Document::sample_stage_card());
+        let initial = engine.doc.mechanisms.len();
+        engine.execute(Command::AddMechanism {
+            name: "Extra".to_string(),
+            color: Rgb::new(100, 100, 100),
+            kind: MechanismKind::ParallelBox {
+                y_min: 10.0,
+                y_max: 30.0,
+                depth: 20.0,
+                height: 20.0,
+            },
+        });
+        assert_eq!(engine.doc.mechanisms.len(), initial + 1);
+        assert!(engine.undo());
+        assert_eq!(engine.doc.mechanisms.len(), initial);
+        assert!(engine.redo());
+        assert_eq!(engine.doc.mechanisms.len(), initial + 1);
+    }
+
+    #[test]
+    fn nested_child_inherits_parent_height() {
+        let doc = Document::sample_stage_card();
+        let roof = doc
+            .mechanisms
+            .iter()
+            .find(|m| m.parent.is_some())
+            .expect("sample card should include a nested child");
+        let z_off = doc.parent_z_offset(roof.id);
+        assert!(
+            (z_off - (46.0 + doc.card.paper_thickness_mm)).abs() < 1e-6,
+            "unexpected parent z offset: {z_off}"
+        );
+    }
+
+    #[test]
+    fn collision_sweep_detects_overlapping_boxes() {
+        let mut doc = Document::new("Collision", CardSpec::default());
+        doc.add_mechanism(
+            "Box A",
+            Rgb::new(76, 132, 200),
+            MechanismKind::ParallelBox {
+                y_min: 30.0,
+                y_max: 90.0,
+                depth: 30.0,
+                height: 40.0,
+            },
+        );
+        doc.add_mechanism(
+            "Box B",
+            Rgb::new(224, 122, 95),
+            MechanismKind::ParallelBox {
+                y_min: 40.0,
+                y_max: 80.0,
+                depth: 20.0,
+                height: 55.0,
+            },
+        );
+        let hits = doc.check_collisions();
+        assert!(!hits.is_empty(), "overlapping boxes should collide");
+    }
+}
