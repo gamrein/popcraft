@@ -1,4 +1,6 @@
-use popcraft_core::{CardSpec, Document, Mechanism, MechanismId, MechanismKind, Rgb};
+use popcraft_core::{
+    CardSpec, Document, Mechanism, MechanismId, MechanismKind, Rgb, SilhouetteKind,
+};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -58,6 +60,37 @@ pub fn serialize_project(doc: &Document) -> String {
                     m.id.0, parent_str, color_str, name_esc
                 );
             }
+            MechanismKind::AsymmetricVFold {
+                y_origin,
+                alpha_l_deg,
+                alpha_r_deg,
+                beta_l_deg,
+                beta_r_deg,
+                length,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|asym_vfold|{y_origin:.4},{alpha_l_deg:.4},{alpha_r_deg:.4},{beta_l_deg:.4},{beta_r_deg:.4},{length:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
+            MechanismKind::FloatingPlane {
+                y_origin,
+                width,
+                height,
+                depth,
+                silhouette,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|floating|{y_origin:.4},{width:.4},{height:.4},{depth:.4},{}",
+                    m.id.0,
+                    parent_str,
+                    color_str,
+                    name_esc,
+                    silhouette.key()
+                );
+            }
         }
     }
     s
@@ -112,26 +145,59 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                 return Err(format!("Ungültiges RGB-Tripel: {}", parts[2]));
             }
             let name = unescape_field(parts[3]);
-            let nums = parse_f64_list(parts[5], 4)?;
             let kind = match parts[4] {
-                "box" => MechanismKind::ParallelBox {
-                    y_min: nums[0],
-                    y_max: nums[1],
-                    depth: nums[2],
-                    height: nums[3],
-                },
-                "tent" => MechanismKind::ParallelTent {
-                    y_min: nums[0],
-                    y_max: nums[1],
-                    base_offset: nums[2],
-                    panel_len: nums[3],
-                },
-                "vfold" => MechanismKind::VFold {
-                    y_origin: nums[0],
-                    alpha_deg: nums[1],
-                    beta_deg: nums[2],
-                    length: nums[3],
-                },
+                "box" => {
+                    let nums = parse_f64_list(parts[5], 4)?;
+                    MechanismKind::ParallelBox {
+                        y_min: nums[0],
+                        y_max: nums[1],
+                        depth: nums[2],
+                        height: nums[3],
+                    }
+                }
+                "tent" => {
+                    let nums = parse_f64_list(parts[5], 4)?;
+                    MechanismKind::ParallelTent {
+                        y_min: nums[0],
+                        y_max: nums[1],
+                        base_offset: nums[2],
+                        panel_len: nums[3],
+                    }
+                }
+                "vfold" => {
+                    let nums = parse_f64_list(parts[5], 4)?;
+                    MechanismKind::VFold {
+                        y_origin: nums[0],
+                        alpha_deg: nums[1],
+                        beta_deg: nums[2],
+                        length: nums[3],
+                    }
+                }
+                "asym_vfold" => {
+                    let nums = parse_f64_list(parts[5], 6)?;
+                    MechanismKind::AsymmetricVFold {
+                        y_origin: nums[0],
+                        alpha_l_deg: nums[1],
+                        alpha_r_deg: nums[2],
+                        beta_l_deg: nums[3],
+                        beta_r_deg: nums[4],
+                        length: nums[5],
+                    }
+                }
+                "floating" => {
+                    let fields: Vec<&str> = parts[5].split(',').collect();
+                    if fields.len() != 5 {
+                        return Err(format!("Ungültige floating-Parameter: {}", parts[5]));
+                    }
+                    let nums = parse_f64_list(&fields[..4].join(","), 4)?;
+                    MechanismKind::FloatingPlane {
+                        y_origin: nums[0],
+                        width: nums[1],
+                        height: nums[2],
+                        depth: nums[3],
+                        silhouette: SilhouetteKind::from_key(fields[4]),
+                    }
+                }
                 other => return Err(format!("Unbekannter Mechanismus-Typ: {other}")),
             };
             mechanisms.push(Mechanism {

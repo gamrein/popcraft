@@ -1,6 +1,10 @@
+pub mod silhouette;
+
+pub use silhouette::SilhouetteKind;
+
 use popcraft_math::{
-    Vec2, Vec3, base_page_point, solve_parallel_box_fold, solve_symmetric_parallel_fold,
-    solve_symmetric_vfold, triangles_intersect,
+    Vec2, Vec3, base_page_point, solve_asymmetric_vfold, solve_parallel_box_fold,
+    solve_symmetric_parallel_fold, solve_symmetric_vfold, triangles_intersect,
 };
 
 /// Unique identifier for a mechanism inside a card spread.
@@ -98,6 +102,25 @@ pub enum MechanismKind {
         beta_deg: f64,
         /// Length of the glue hinge / central fold, in mm.
         length: f64,
+    },
+    /// Asymmetric V-fold with independent left/right glue angles (`alpha_l`, `alpha_r`)
+    /// and independent strip angles (`beta_l`, `beta_r`).
+    AsymmetricVFold {
+        y_origin: f64,
+        alpha_l_deg: f64,
+        alpha_r_deg: f64,
+        beta_l_deg: f64,
+        beta_r_deg: f64,
+        length: f64,
+    },
+    /// Decorative floating billboard / stage layer lifted above the base card on parallel
+    /// risers, with a shaped cutout silhouette (`Rect`, `Gable`, `Arch`, `Pine`, `Crown`).
+    FloatingPlane {
+        y_origin: f64,
+        width: f64,
+        height: f64,
+        depth: f64,
+        silhouette: SilhouetteKind,
     },
 }
 
@@ -278,6 +301,133 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                 });
             }
+            MechanismKind::AsymmetricVFold {
+                y_origin,
+                alpha_l_deg,
+                alpha_r_deg,
+                beta_l_deg,
+                beta_r_deg,
+                length,
+            } => {
+                let s = solve_asymmetric_vfold(
+                    y_origin,
+                    alpha_l_deg.to_radians(),
+                    alpha_r_deg.to_radians(),
+                    beta_l_deg.to_radians(),
+                    beta_r_deg.to_radians(),
+                    length,
+                    open_angle_rad,
+                );
+                let shade = Rgb::new(
+                    self.color.r.saturating_sub(22),
+                    self.color.g.saturating_sub(22),
+                    self.color.b.saturating_sub(22),
+                );
+                panels.push(Panel3D {
+                    vertices: vec![s.origin, s.left_glue_end, s.center_fold_end],
+                    color: self.color,
+                    label: format!("{} L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                });
+                panels.push(Panel3D {
+                    vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
+                    color: shade,
+                    label: format!("{} R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                });
+            }
+            MechanismKind::FloatingPlane {
+                y_origin,
+                width,
+                height,
+                depth,
+                silhouette,
+            } => {
+                let half_w = width * 0.5;
+                // Flat-folding silhouette plane lifted parallel to the spine by `depth` along +Z
+                let l_base = base_page_point(false, half_w, y_origin, open_angle_rad);
+                let r_base = base_page_point(true, half_w, y_origin, open_angle_rad);
+                let rise = Vec3::new(0.0, 0.0, depth);
+                let l_top = l_base + rise;
+                let r_top = r_base + rise;
+                let center_top = Vec3::new(0.0, y_origin, depth);
+
+                let strut_col = Rgb::new(
+                    self.color.r.saturating_sub(35),
+                    self.color.g.saturating_sub(35),
+                    self.color.b.saturating_sub(35),
+                );
+                let strut_h = 8.0_f64.min(height * 0.25);
+                // Left & right support risers (connect base card to floating silhouette)
+                panels.push(Panel3D {
+                    vertices: vec![
+                        l_base,
+                        l_top,
+                        l_top + Vec3::new(0.0, strut_h, 0.0),
+                        l_base + Vec3::new(0.0, strut_h, 0.0),
+                    ],
+                    color: strut_col,
+                    label: format!("{} Stütze L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                });
+                panels.push(Panel3D {
+                    vertices: vec![
+                        r_top,
+                        r_base,
+                        r_base + Vec3::new(0.0, strut_h, 0.0),
+                        r_top + Vec3::new(0.0, strut_h, 0.0),
+                    ],
+                    color: strut_col,
+                    label: format!("{} Stütze R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                });
+
+                // Decorative silhouette cutout (split into left/right halves along center fold)
+                let poly = silhouette.polygon_uv();
+                let mut left_verts = Vec::new();
+                let mut right_verts = Vec::new();
+                for (u, v) in poly {
+                    let pt = if u <= 0.5 {
+                        let t = u * 2.0; // 0 = left edge, 1 = center fold
+                        l_top.lerp(center_top, t) + Vec3::new(0.0, v * height, 0.0)
+                    } else {
+                        let t = (u - 0.5) * 2.0; // 0 = center fold, 1 = right edge
+                        center_top.lerp(r_top, t) + Vec3::new(0.0, v * height, 0.0)
+                    };
+                    if u <= 0.5 + 1e-6 {
+                        left_verts.push(pt);
+                    }
+                    if u >= 0.5 - 1e-6 {
+                        right_verts.push(pt);
+                    }
+                }
+                if left_verts.len() >= 3 {
+                    panels.push(Panel3D {
+                        vertices: left_verts,
+                        color: self.color,
+                        label: format!("{} L", self.name),
+                        is_base_page: false,
+                        mechanism_id: Some(self.id),
+                    });
+                }
+                if right_verts.len() >= 3 {
+                    panels.push(Panel3D {
+                        vertices: right_verts,
+                        color: Rgb::new(
+                            self.color.r.saturating_sub(14),
+                            self.color.g.saturating_sub(14),
+                            self.color.b.saturating_sub(14),
+                        ),
+                        label: format!("{} R", self.name),
+                        is_base_page: false,
+                        mechanism_id: Some(self.id),
+                    });
+                }
+            }
         }
         panels
     }
@@ -431,6 +581,137 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                 }
             }
+            MechanismKind::AsymmetricVFold {
+                beta_l_deg,
+                beta_r_deg,
+                length,
+                ..
+            } => {
+                let bl = beta_l_deg.to_radians().clamp(0.1, 1.45);
+                let br = beta_r_deg.to_radians().clamp(0.1, 1.45);
+                let apex = Vec2::new(0.0, 0.0);
+                let left_end = Vec2::new(-length * bl.sin(), length * bl.cos());
+                let right_end = Vec2::new(length * br.sin(), length * br.cos());
+                let center_end = Vec2::new(0.0, length);
+
+                let l_dir = (left_end - apex).normalized();
+                let l_n = Vec2::new(-l_dir.y, l_dir.x);
+                let lt0 = apex - l_n * tab_w;
+                let lt1 = left_end - l_n * tab_w;
+
+                let r_dir = (right_end - apex).normalized();
+                let r_n = Vec2::new(r_dir.y, -r_dir.x);
+                let rt0 = apex - r_n * tab_w;
+                let rt1 = right_end - r_n * tab_w;
+
+                let pts = [apex, left_end, center_end, right_end, lt0, lt1, rt0, rt1];
+                let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                let min_y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+                let shift = |p: Vec2| Vec2::new(p.x - min_x, p.y - min_y);
+
+                let a = shift(apex);
+                let le = shift(left_end);
+                let re = shift(right_end);
+                let ce = shift(center_end);
+                let lt0s = shift(lt0);
+                let lt1s = shift(lt1);
+                let rt0s = shift(rt0);
+                let rt1s = shift(rt1);
+
+                segments.push(Segment2D { a: lt0s, b: lt1s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: lt1s, b: le, kind: LineKind::Cut });
+                segments.push(Segment2D { a: le, b: ce, kind: LineKind::Cut });
+                segments.push(Segment2D { a: ce, b: re, kind: LineKind::Cut });
+                segments.push(Segment2D { a: re, b: rt1s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: rt1s, b: rt0s, kind: LineKind::Cut });
+                segments.push(Segment2D { a: rt0s, b: a, kind: LineKind::Cut });
+                segments.push(Segment2D { a, b: lt0s, kind: LineKind::Cut });
+
+                segments.push(Segment2D { a, b: le, kind: LineKind::Valley });
+                segments.push(Segment2D { a, b: re, kind: LineKind::Valley });
+                segments.push(Segment2D { a, b: ce, kind: LineKind::Mountain });
+
+                annotations.push(((lt0s + lt1s + a + le) * 0.25, format!("{}L", self.id.0)));
+                annotations.push(((rt0s + rt1s + a + re) * 0.25, format!("{}R", self.id.0)));
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: max_x - min_x,
+                    height: max_y - min_y,
+                    segments,
+                    annotations,
+                    embedded_targets: Vec::new(),
+                }
+            }
+            MechanismKind::FloatingPlane {
+                width,
+                height,
+                depth,
+                silhouette,
+                ..
+            } => {
+                // Flat pattern: left tab + left riser + silhouette billboard (width) + right riser + right tab
+                let x_bill = tab_w + depth;
+                let total_w = tab_w + depth + width + depth + tab_w;
+                let poly = silhouette.polygon_uv();
+
+                // Shaped silhouette contour mapped directly into cut lines (top-down SVG Y)
+                for i in 0..poly.len() {
+                    let (u0, v0) = poly[i];
+                    let (u1, v1) = poly[(i + 1) % poly.len()];
+                    segments.push(Segment2D {
+                        a: Vec2::new(x_bill + u0 * width, (1.0 - v0) * height),
+                        b: Vec2::new(x_bill + u1 * width, (1.0 - v1) * height),
+                        kind: LineKind::Cut,
+                    });
+                }
+
+                // Left & right support riser tabs attached at the bottom
+                let strut_h = 8.0_f64.min(height * 0.25);
+                let y_bot = height;
+                let y_top = height - strut_h;
+                for (rx0, rx1, tag) in [
+                    (0.0, x_bill, format!("{}L", self.id.0)),
+                    (x_bill + width, total_w, format!("{}R", self.id.0)),
+                ] {
+                    segments.push(Segment2D { a: Vec2::new(rx0, y_bot), b: Vec2::new(rx1, y_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(rx0, y_top), b: Vec2::new(rx1, y_top), kind: LineKind::Cut });
+                    let outer_x = if rx0 == 0.0 { rx0 } else { rx1 };
+                    segments.push(Segment2D { a: Vec2::new(outer_x, y_top), b: Vec2::new(outer_x, y_bot), kind: LineKind::Cut });
+                    let tab_fold_x = if rx0 == 0.0 { tab_w } else { total_w - tab_w };
+                    segments.push(Segment2D { a: Vec2::new(tab_fold_x, y_top), b: Vec2::new(tab_fold_x, y_bot), kind: LineKind::Valley });
+                    let bill_fold_x = if rx0 == 0.0 { x_bill } else { x_bill + width };
+                    segments.push(Segment2D { a: Vec2::new(bill_fold_x, y_top), b: Vec2::new(bill_fold_x, y_bot), kind: LineKind::Mountain });
+                    annotations.push((
+                        Vec2::new(
+                            if rx0 == 0.0 { tab_w * 0.5 } else { total_w - tab_w * 0.5 },
+                            f64::midpoint(y_top, y_bot),
+                        ),
+                        tag,
+                    ));
+                }
+                // Center mountain fold along the silhouette billboard
+                segments.push(Segment2D {
+                    a: Vec2::new(x_bill + width * 0.5, 0.0),
+                    b: Vec2::new(x_bill + width * 0.5, height),
+                    kind: LineKind::Mountain,
+                });
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: total_w,
+                    height,
+                    segments,
+                    annotations,
+                    embedded_targets: Vec::new(),
+                }
+            }
         }
     }
 
@@ -525,6 +806,72 @@ impl Mechanism {
                         label: format!("{}R", self.id.0),
                         color: self.color,
                         quad: [p0, r_end, r_end + r_n * tab_w, p0 + r_n * tab_w],
+                    },
+                ]
+            }
+            MechanismKind::AsymmetricVFold {
+                y_origin,
+                alpha_l_deg,
+                alpha_r_deg,
+                length,
+                ..
+            } => {
+                let (sal, cal) = alpha_l_deg.to_radians().sin_cos();
+                let (sar, car) = alpha_r_deg.to_radians().sin_cos();
+                let p0 = Vec2::new(0.0, y_origin);
+                let l_end = Vec2::new(-sal * length, y_origin + cal * length);
+                let r_end = Vec2::new(sar * length, y_origin + car * length);
+
+                let l_dir = (l_end - p0).normalized();
+                let l_n = Vec2::new(l_dir.y, -l_dir.x);
+                let r_dir = (r_end - p0).normalized();
+                let r_n = Vec2::new(-r_dir.y, r_dir.x);
+
+                vec![
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}L", self.id.0),
+                        color: self.color,
+                        quad: [p0, l_end, l_end + l_n * tab_w, p0 + l_n * tab_w],
+                    },
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}R", self.id.0),
+                        color: self.color,
+                        quad: [p0, r_end, r_end + r_n * tab_w, p0 + r_n * tab_w],
+                    },
+                ]
+            }
+            MechanismKind::FloatingPlane {
+                y_origin,
+                width,
+                height,
+                ..
+            } => {
+                let half_w = width * 0.5;
+                let strut_h = 8.0_f64.min(height * 0.25);
+                vec![
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}L", self.id.0),
+                        color: self.color,
+                        quad: [
+                            Vec2::new(-half_w - tab_w, y_origin),
+                            Vec2::new(-half_w, y_origin),
+                            Vec2::new(-half_w, y_origin + strut_h),
+                            Vec2::new(-half_w - tab_w, y_origin + strut_h),
+                        ],
+                    },
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}R", self.id.0),
+                        color: self.color,
+                        quad: [
+                            Vec2::new(half_w, y_origin),
+                            Vec2::new(half_w + tab_w, y_origin),
+                            Vec2::new(half_w + tab_w, y_origin + strut_h),
+                            Vec2::new(half_w, y_origin + strut_h),
+                        ],
                     },
                 ]
             }
@@ -932,6 +1279,78 @@ impl Document {
                                 "{}: ragt im zugeklappten Zustand über den Kartenrand hinaus.",
                                 m.name
                             ),
+                        });
+                    }
+                }
+                MechanismKind::AsymmetricVFold {
+                    y_origin,
+                    alpha_l_deg,
+                    alpha_r_deg,
+                    beta_l_deg,
+                    beta_r_deg,
+                    length,
+                } => {
+                    let check = solve_asymmetric_vfold(
+                        y_origin,
+                        alpha_l_deg.to_radians(),
+                        alpha_r_deg.to_radians(),
+                        beta_l_deg.to_radians(),
+                        beta_r_deg.to_radians(),
+                        length,
+                        std::f64::consts::PI,
+                    );
+                    if !check.valid {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: Winkelkombination öffnet nicht sauber auf 180°.",
+                                m.name
+                            ),
+                        });
+                    }
+                    if y_origin < -eps || y_origin + length > h + eps || length > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: ragt eventuell über den Kartenrand hinaus.",
+                                m.name
+                            ),
+                        });
+                    }
+                }
+                MechanismKind::FloatingPlane {
+                    y_origin,
+                    width,
+                    height,
+                    depth,
+                    ..
+                } => {
+                    if width <= 1.0 || height <= 1.0 {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: Breite und Höhe müssen > 1 mm sein.", m.name),
+                        });
+                    }
+                    if width * 0.5 + depth > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: Überstand zugeklappt ({:.1} mm > Kartenbreite {:.1} mm).",
+                                m.name,
+                                width * 0.5 + depth,
+                                w
+                            ),
+                        });
+                    }
+                    if y_origin < -eps || y_origin + height > h + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!("{}: ragt über obere/untere Kartenkante hinaus.", m.name),
                         });
                     }
                 }

@@ -332,6 +332,68 @@ pub fn solve_symmetric_vfold(
     }
 }
 
+/// 1-DOF kinematics for an **asymmetric V-Fold** glued to the left and right base pages at
+/// independent angles `alpha_l_rad`, `alpha_r_rad` from the spine (+Y) and independent strip
+/// angles `beta_l_rad`, `beta_r_rad` to the central mountain fold.
+///
+/// Closed-form spherical solution: find unit vector `m` satisfying
+/// `dot(m, g_l) = cos(beta_l)` and `dot(m, g_r) = cos(beta_r)` by decomposing `m` onto
+/// `{g_l, g_r, g_l x g_r}` and choosing the outward (`+Z`) branch.
+pub fn solve_asymmetric_vfold(
+    y_origin: f64,
+    left_alpha_rad: f64,
+    right_alpha_rad: f64,
+    left_beta_rad: f64,
+    right_beta_rad: f64,
+    length: f64,
+    open_angle_rad: f64,
+) -> VFoldState {
+    let origin = Vec3::new(0.0, y_origin, 0.0);
+    let (u_l, v_axis, _) = base_page_basis(false, open_angle_rad);
+    let (u_r, _, _) = base_page_basis(true, open_angle_rad);
+    let (sal, cal) = left_alpha_rad.sin_cos();
+    let (sar, car) = right_alpha_rad.sin_cos();
+
+    let dir_l = (u_l * sal + v_axis * cal).normalized();
+    let dir_r = (u_r * sar + v_axis * car).normalized();
+    let cross_lr = dir_l.cross(dir_r);
+    let cross_len_sq = cross_lr.len_sq();
+
+    let c_l = left_beta_rad.cos();
+    let c_r = right_beta_rad.cos();
+    let g_dot = dir_l.dot(dir_r);
+    let det = 1.0 - g_dot * g_dot;
+
+    let (center_dir, valid) = if det < 1e-10 || cross_len_sq < 1e-10 {
+        (Vec3::Z, false)
+    } else {
+        let coef_l = (c_l - c_r * g_dot) / det;
+        let coef_r = (c_r - c_l * g_dot) / det;
+        let in_plane = dir_l * coef_l + dir_r * coef_r;
+        let rem_sq = 1.0 - in_plane.len_sq();
+        let valid = rem_sq >= -1e-6;
+        let normal_unit = cross_lr / cross_len_sq.sqrt();
+        let normal_mag = rem_sq.max(0.0).sqrt();
+        let cand_pos = in_plane + normal_unit * normal_mag;
+        let cand_neg = in_plane - normal_unit * normal_mag;
+        let chosen = if cand_pos.z >= cand_neg.z {
+            cand_pos
+        } else {
+            cand_neg
+        };
+        (chosen.normalized(), valid)
+    };
+
+    VFoldState {
+        origin,
+        left_glue_end: origin + dir_l * length,
+        right_glue_end: origin + dir_r * length,
+        center_fold_end: origin + center_dir * length,
+        center_dir,
+        valid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +464,25 @@ mod tests {
         assert!(s.apex.z > 28.0);
         assert!((s.apex.dist(s.left_base) - 35.0).abs() < 1e-9);
         assert!((s.apex.dist(s.right_base) - 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn asymmetric_vfold_preserves_both_hinge_angles() {
+        let alpha_l = 30.0_f64.to_radians();
+        let alpha_r = 45.0_f64.to_radians();
+        let beta_l = 52.0_f64.to_radians();
+        let beta_r = 62.0_f64.to_radians();
+        let len = 55.0;
+
+        for deg in (10..=180).step_by(10) {
+            let theta = f64::from(deg).to_radians();
+            let s = solve_asymmetric_vfold(40.0, alpha_l, alpha_r, beta_l, beta_r, len, theta);
+            assert!(s.valid, "failed at {deg} deg");
+            let g_l = (s.left_glue_end - s.origin).normalized();
+            let g_r = (s.right_glue_end - s.origin).normalized();
+            assert!((g_l.dot(s.center_dir) - beta_l.cos()).abs() < 1e-6);
+            assert!((g_r.dot(s.center_dir) - beta_r.cos()).abs() < 1e-6);
+            assert!(s.center_dir.z > 0.0, "must pop outward at {deg} deg");
+        }
     }
 }

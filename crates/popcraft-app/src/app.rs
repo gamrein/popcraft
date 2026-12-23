@@ -3,6 +3,7 @@ use eframe::egui::{
 };
 use popcraft_core::{
     Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Rgb, Severity,
+    SilhouetteKind,
 };
 use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
 use popcraft_math::Vec3;
@@ -240,6 +241,39 @@ impl PopCraftApp {
                     });
                     self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
                 }
+                if ui.button("+ Asym. V-Fold").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("AsymV {n}"),
+                        color: col,
+                        kind: MechanismKind::AsymmetricVFold {
+                            y_origin: 95.0,
+                            alpha_l_deg: 28.0,
+                            alpha_r_deg: 46.0,
+                            beta_l_deg: 50.0,
+                            beta_r_deg: 64.0,
+                            length: 52.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
+                if ui.button("+ Kulisse").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Kulisse {n}"),
+                        color: col,
+                        kind: MechanismKind::FloatingPlane {
+                            y_origin: 60.0,
+                            width: 68.0,
+                            height: 62.0,
+                            depth: 22.0,
+                            silhouette: SilhouetteKind::Pine,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
             });
 
             ui.separator();
@@ -332,6 +366,40 @@ impl PopCraftApp {
                         ui.add(egui::Slider::new(alpha_deg, 10.0..=80.0).text("Alpha (°)"));
                         ui.add(egui::Slider::new(beta_deg, 15.0..=85.0).text("Beta (°)"));
                         ui.add(egui::Slider::new(length, 15.0..=140.0).text("Länge (mm)"));
+                    }
+                    MechanismKind::AsymmetricVFold {
+                        y_origin,
+                        alpha_l_deg,
+                        alpha_r_deg,
+                        beta_l_deg,
+                        beta_r_deg,
+                        length,
+                    } => {
+                        ui.add(egui::Slider::new(y_origin, 0.0..=260.0).text("Ursprung Y (mm)"));
+                        ui.add(egui::Slider::new(alpha_l_deg, 10.0..=80.0).text("Alpha L (°)"));
+                        ui.add(egui::Slider::new(alpha_r_deg, 10.0..=80.0).text("Alpha R (°)"));
+                        ui.add(egui::Slider::new(beta_l_deg, 15.0..=85.0).text("Beta L (°)"));
+                        ui.add(egui::Slider::new(beta_r_deg, 15.0..=85.0).text("Beta R (°)"));
+                        ui.add(egui::Slider::new(length, 15.0..=140.0).text("Länge (mm)"));
+                    }
+                    MechanismKind::FloatingPlane {
+                        y_origin,
+                        width,
+                        height,
+                        depth,
+                        silhouette,
+                    } => {
+                        egui::ComboBox::from_label("Silhouette")
+                            .selected_text(silhouette.label())
+                            .show_ui(ui, |ui| {
+                                for kind in SilhouetteKind::ALL {
+                                    ui.selectable_value(silhouette, kind, kind.label());
+                                }
+                            });
+                        ui.add(egui::Slider::new(y_origin, 0.0..=240.0).text("Ursprung Y (mm)"));
+                        ui.add(egui::Slider::new(width, 20.0..=180.0).text("Breite (mm)"));
+                        ui.add(egui::Slider::new(height, 15.0..=160.0).text("Höhe (mm)"));
+                        ui.add(egui::Slider::new(depth, 5.0..=90.0).text("Abstand Z (mm)"));
                     }
                 }
             }
