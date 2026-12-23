@@ -1,6 +1,17 @@
+pub mod deflate;
+pub mod error;
+pub mod image_codec;
+pub mod popup_baker;
 pub mod project;
+pub mod texture;
 
+pub use error::IoError;
+pub use popup_baker::{
+    OrthoView, TexturedModel, load_textured_obj, render_ortho_view, write_contact_sheet_png,
+    write_textured_popup_pdf,
+};
 pub use project::{deserialize_project, read_project, serialize_project, write_project};
+pub use texture::TextureImage;
 
 use popcraft_core::{CutPiece2D, Document, LineKind};
 use std::fmt::Write;
