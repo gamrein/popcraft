@@ -95,6 +95,8 @@ pub struct RenderSubPoly {
     pub mechanism_id: Option<MechanismId>,
     pub fill: Rgb,
     pub points: Vec<(f64, f64)>,
+    pub texture_slot: Option<String>,
+    pub uvs: Vec<(f32, f32)>,
     /// Outer border edge segments belonging to this sub-polygon (empty for interior seams).
     pub border_edges: Vec<((f64, f64), (f64, f64))>,
 }
@@ -130,7 +132,9 @@ pub fn build_sorted_render_polys(
         let layer = panel_sort_layer(p, view_dir);
         let fill = shade_color(p.color, panel_normal(p));
 
-        if p.is_base_page || sub_n == 1 {
+        let has_uv = p.texture_slot.is_some() && p.uvs.len() == p.vertices.len();
+
+        if p.is_base_page || sub_n == 1 || has_uv {
             let mut sum_z = 0.0;
             let mut points = Vec::with_capacity(p.vertices.len());
             for &v in &p.vertices {
@@ -138,9 +142,18 @@ pub fn build_sorted_render_polys(
                 points.push((px, py));
                 sum_z += pz;
             }
-            let border_edges = (0..points.len())
-                .map(|i| (points[i], points[(i + 1) % points.len()]))
-                .collect();
+            let uvs = if has_uv {
+                p.uvs.iter().map(|uv| (uv.x as f32, uv.y as f32)).collect()
+            } else {
+                Vec::new()
+            };
+            let border_edges = if has_uv {
+                Vec::new()
+            } else {
+                (0..points.len())
+                    .map(|i| (points[i], points[(i + 1) % points.len()]))
+                    .collect()
+            };
             out.push(RenderSubPoly {
                 layer,
                 depth: sum_z / (p.vertices.len().max(1) as f64),
@@ -148,6 +161,8 @@ pub fn build_sorted_render_polys(
                 mechanism_id: p.mechanism_id,
                 fill,
                 points,
+                texture_slot: p.texture_slot.clone(),
+                uvs,
                 border_edges,
             });
             continue;
@@ -194,6 +209,8 @@ pub fn build_sorted_render_polys(
                         mechanism_id: p.mechanism_id,
                         fill,
                         points: pts,
+                        texture_slot: None,
+                        uvs: Vec::new(),
                         border_edges,
                     });
                 }
@@ -231,6 +248,8 @@ pub fn build_sorted_render_polys(
                             mechanism_id: p.mechanism_id,
                             fill,
                             points: pts,
+                            texture_slot: None,
+                            uvs: Vec::new(),
                             border_edges,
                         });
                     };
