@@ -1,5 +1,6 @@
 use popcraft_core::{
-    CardSpec, Document, Mechanism, MechanismId, MechanismKind, Rgb, SilhouetteKind,
+    CardSpec, Document, EmbeddedTexture, Mechanism, MechanismId, MechanismKind, Rgb,
+    SilhouetteKind,
 };
 use std::fmt::Write as _;
 use std::fs;
@@ -92,6 +93,12 @@ pub fn serialize_project(doc: &Document) -> String {
                 );
             }
         }
+        if let Some(ref slot) = m.texture_slot {
+            let _ = writeln!(s, "mtex={}|{}", m.id.0, escape_field(slot));
+        }
+    }
+    for t in &doc.textures {
+        let _ = writeln!(s, "tex={}|{}", escape_field(&t.slot), t.png_base64);
     }
     s
 }
@@ -107,6 +114,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
     let mut title = "PopCraft Karte".to_string();
     let mut card = CardSpec::default();
     let mut mechanisms = Vec::new();
+    let mut textures = Vec::new();
     let mut max_id = 0u32;
 
     for line in lines {
@@ -205,7 +213,22 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                 name,
                 color: Rgb::new(rgb_parts[0], rgb_parts[1], rgb_parts[2]),
                 parent,
+                texture_slot: None,
                 kind,
+            });
+        } else if let Some(val) = line.strip_prefix("mtex=") {
+            if let Some((id_str, slot)) = val.split_once('|')
+                && let Ok(id_num) = id_str.parse::<u32>()
+                && let Some(m) = mechanisms.iter_mut().find(|m| m.id.0 == id_num)
+            {
+                m.texture_slot = Some(unescape_field(slot));
+            }
+        } else if let Some(val) = line.strip_prefix("tex=")
+            && let Some((slot, b64)) = val.split_once('|')
+        {
+            textures.push(EmbeddedTexture {
+                slot: unescape_field(slot),
+                png_base64: b64.to_string(),
             });
         }
     }
@@ -214,6 +237,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
         title,
         card,
         mechanisms,
+        textures,
         next_id: max_id + 1,
     })
 }
