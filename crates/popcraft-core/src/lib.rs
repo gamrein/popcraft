@@ -175,6 +175,9 @@ pub struct CutPiece2D {
     pub annotations: Vec<(Vec2, String)>,
     /// Glue-target footprints of child mechanisms mounted onto this cut piece's top deck.
     pub embedded_targets: Vec<GlueTarget2D>,
+    /// Optional embedded texture slot and `(x, y, w, h)` mm placement inside this cut piece.
+    pub texture_slot: Option<String>,
+    pub texture_rect: Option<(f64, f64, f64, f64)>,
 }
 
 /// A glue-target strip printed/marked directly on the base card spread or a parent deck.
@@ -374,63 +377,27 @@ impl Mechanism {
                 y_origin,
                 width,
                 height,
-                depth,
                 silhouette,
+                ..
             } => {
                 let half_w = width * 0.5;
-                // Flat-folding silhouette plane lifted parallel to the spine by `depth` along +Z
-                let l_base = base_page_point(false, half_w, y_origin, open_angle_rad);
-                let r_base = base_page_point(true, half_w, y_origin, open_angle_rad);
-                let rise = Vec3::new(0.0, 0.0, depth);
-                let l_top = l_base + rise;
-                let r_top = r_base + rise;
-                let center_top = Vec3::new(0.0, y_origin, depth);
-
-                let strut_col = Rgb::new(
-                    self.color.r.saturating_sub(35),
-                    self.color.g.saturating_sub(35),
-                    self.color.b.saturating_sub(35),
-                );
-                let strut_h = 8.0_f64.min(height * 0.25);
-                // Left & right support risers (connect base card to floating silhouette)
-                panels.push(Panel3D {
-                    vertices: vec![
-                        l_base,
-                        l_top,
-                        l_top + Vec3::new(0.0, strut_h, 0.0),
-                        l_base + Vec3::new(0.0, strut_h, 0.0),
-                    ],
-                    color: strut_col,
-                    label: format!("{} Stütze L", self.name),
-                    is_base_page: false,
-                    mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
-                });
-                panels.push(Panel3D {
-                    vertices: vec![
-                        r_top,
-                        r_base,
-                        r_base + Vec3::new(0.0, strut_h, 0.0),
-                        r_top + Vec3::new(0.0, strut_h, 0.0),
-                    ],
-                    color: strut_col,
-                    label: format!("{} Stütze R", self.name),
-                    is_base_page: false,
-                    mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
-                });
+                // Upright 180° standing stage facade: hinged to both base pages at y = y_origin,
+                // standing straight UP along +Z when open (180°), and folding completely flat
+                // along +Z at 0°.
+                let l_bot = base_page_point(false, half_w, y_origin, open_angle_rad);
+                let r_bot = base_page_point(true, half_w, y_origin, open_angle_rad);
+                let c_bot = Vec3::new(0.0, y_origin, 0.0);
 
                 // Properly clip silhouette polygon at center fold u = 0.5 and triangulate
                 // each half so concave shapes (Pine, Crown, Arch, Gable) render without artifacts.
                 let poly = silhouette.polygon_uv();
                 let to_world = |u: f64, v: f64| -> Vec3 {
-                    if u <= 0.5 {
-                        l_top.lerp(center_top, u * 2.0) + Vec3::new(0.0, v * height, 0.0)
+                    let base = if u <= 0.5 {
+                        l_bot.lerp(c_bot, u * 2.0)
                     } else {
-                        center_top.lerp(r_top, (u - 0.5) * 2.0) + Vec3::new(0.0, v * height, 0.0)
-                    }
+                        c_bot.lerp(r_bot, (u - 0.5) * 2.0)
+                    };
+                    base + Vec3::new(0.0, 0.0, v * height)
                 };
                 let left_uv = clip_poly_u(&poly, 0.5, true);
                 let right_uv = clip_poly_u(&poly, 0.5, false);
@@ -528,6 +495,8 @@ impl Mechanism {
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
+                    texture_slot: None,
+                    texture_rect: None,
                 }
             }
             MechanismKind::ParallelTent {
@@ -563,6 +532,8 @@ impl Mechanism {
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
+                    texture_slot: None,
+                    texture_rect: None,
                 }
             }
             MechanismKind::VFold {
@@ -629,6 +600,8 @@ impl Mechanism {
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
+                    texture_slot: None,
+                    texture_rect: None,
                 }
             }
             MechanismKind::AsymmetricVFold {
@@ -695,71 +668,63 @@ impl Mechanism {
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
+                    texture_slot: None,
+                    texture_rect: None,
                 }
             }
             MechanismKind::FloatingPlane {
                 width,
                 height,
-                depth,
                 silhouette,
                 ..
             } => {
-                // Flat pattern: left tab + left riser + silhouette billboard (width) + right riser + right tab
-                let x_bill = tab_w + depth;
-                let total_w = tab_w + depth + width + depth + tab_w;
+                // Flat pattern for upright 180° facade:
+                // - Top [0..width, 0..height]: shaped silhouette / textured artwork
+                // - Bottom line y = height: valley fold glued along spine line y = y_origin
+                // - Bottom strip [height..height+tab_w]: left (L) and right (R) glue flaps
+                let half_w = width * 0.5;
+                let total_h = height + tab_w;
                 let poly = silhouette.polygon_uv();
 
-                // Shaped silhouette contour mapped directly into cut lines (top-down SVG Y)
+                // Shaped silhouette contour (top-down SVG Y)
                 for i in 0..poly.len() {
                     let (u0, v0) = poly[i];
                     let (u1, v1) = poly[(i + 1) % poly.len()];
+                    let is_bottom = v0.abs() < 1e-6 && v1.abs() < 1e-6;
                     segments.push(Segment2D {
-                        a: Vec2::new(x_bill + u0 * width, (1.0 - v0) * height),
-                        b: Vec2::new(x_bill + u1 * width, (1.0 - v1) * height),
-                        kind: LineKind::Cut,
+                        a: Vec2::new(u0 * width, (1.0 - v0) * height),
+                        b: Vec2::new(u1 * width, (1.0 - v1) * height),
+                        kind: if is_bottom { LineKind::Valley } else { LineKind::Cut },
                     });
                 }
 
-                // Left & right support riser tabs attached at the bottom
-                let strut_h = 8.0_f64.min(height * 0.25);
-                let y_bot = height;
-                let y_top = height - strut_h;
-                for (rx0, rx1, tag) in [
-                    (0.0, x_bill, format!("{}L", self.id.0)),
-                    (x_bill + width, total_w, format!("{}R", self.id.0)),
-                ] {
-                    segments.push(Segment2D { a: Vec2::new(rx0, y_bot), b: Vec2::new(rx1, y_bot), kind: LineKind::Cut });
-                    segments.push(Segment2D { a: Vec2::new(rx0, y_top), b: Vec2::new(rx1, y_top), kind: LineKind::Cut });
-                    let outer_x = if rx0 == 0.0 { rx0 } else { rx1 };
-                    segments.push(Segment2D { a: Vec2::new(outer_x, y_top), b: Vec2::new(outer_x, y_bot), kind: LineKind::Cut });
-                    let tab_fold_x = if rx0 == 0.0 { tab_w } else { total_w - tab_w };
-                    segments.push(Segment2D { a: Vec2::new(tab_fold_x, y_top), b: Vec2::new(tab_fold_x, y_bot), kind: LineKind::Valley });
-                    let bill_fold_x = if rx0 == 0.0 { x_bill } else { x_bill + width };
-                    segments.push(Segment2D { a: Vec2::new(bill_fold_x, y_top), b: Vec2::new(bill_fold_x, y_bot), kind: LineKind::Mountain });
-                    annotations.push((
-                        Vec2::new(
-                            if rx0 == 0.0 { tab_w * 0.5 } else { total_w - tab_w * 0.5 },
-                            f64::midpoint(y_top, y_bot),
-                        ),
-                        tag,
-                    ));
-                }
-                // Center mountain fold along the silhouette billboard
+                // Center mountain fold across the facade
                 segments.push(Segment2D {
-                    a: Vec2::new(x_bill + width * 0.5, 0.0),
-                    b: Vec2::new(x_bill + width * 0.5, height),
+                    a: Vec2::new(half_w, 0.0),
+                    b: Vec2::new(half_w, height),
                     kind: LineKind::Mountain,
                 });
+
+                // Bottom glue flaps (split at center fold for clean book folding)
+                segments.push(Segment2D { a: Vec2::new(0.0, height), b: Vec2::new(0.0, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, total_h), b: Vec2::new(width, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(width, total_h), b: Vec2::new(width, height), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(half_w, height), b: Vec2::new(half_w, total_h), kind: LineKind::Cut });
+
+                annotations.push((Vec2::new(half_w * 0.5, height + tab_w * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(half_w * 1.5, height + tab_w * 0.5), format!("{}R", self.id.0)));
 
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
                     color: self.color,
-                    width: total_w,
-                    height,
+                    width,
+                    height: total_h,
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
+                    texture_slot: self.texture_slot.clone(),
+                    texture_rect: Some((0.0, 0.0, width, height)),
                 }
             }
         }
@@ -895,21 +860,19 @@ impl Mechanism {
             MechanismKind::FloatingPlane {
                 y_origin,
                 width,
-                height,
                 ..
             } => {
                 let half_w = width * 0.5;
-                let strut_h = 8.0_f64.min(height * 0.25);
                 vec![
                     GlueTarget2D {
                         id: self.id,
                         label: format!("{}L", self.id.0),
                         color: self.color,
                         quad: [
-                            Vec2::new(-half_w - tab_w, y_origin),
+                            Vec2::new(-half_w, y_origin - tab_w),
+                            Vec2::new(0.0, y_origin - tab_w),
+                            Vec2::new(0.0, y_origin),
                             Vec2::new(-half_w, y_origin),
-                            Vec2::new(-half_w, y_origin + strut_h),
-                            Vec2::new(-half_w - tab_w, y_origin + strut_h),
                         ],
                     },
                     GlueTarget2D {
@@ -917,10 +880,10 @@ impl Mechanism {
                         label: format!("{}R", self.id.0),
                         color: self.color,
                         quad: [
+                            Vec2::new(0.0, y_origin - tab_w),
+                            Vec2::new(half_w, y_origin - tab_w),
                             Vec2::new(half_w, y_origin),
-                            Vec2::new(half_w + tab_w, y_origin),
-                            Vec2::new(half_w + tab_w, y_origin + strut_h),
-                            Vec2::new(half_w, y_origin + strut_h),
+                            Vec2::new(0.0, y_origin),
                         ],
                     },
                 ]
