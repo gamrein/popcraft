@@ -176,61 +176,61 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
     }
     println!("Texturiertes Pop-Up-PDF gespeichert: {}", pdf_path.display());
 
-    // Build matched editable 180° PopCraft project from the model's proportions
+    // Bake compact crisp RGBA PNGs (transparent background) and embed directly into .popcraft
+    let front_png = popcraft_io::image_codec::encode_png(&popcraft_io::render_ortho_view(
+        &model,
+        OrthoView::FrontPosZ,
+        384,
+        336,
+        0.04,
+        0,
+    ));
+    let back_png = popcraft_io::image_codec::encode_png(&popcraft_io::render_ortho_view(
+        &model,
+        OrthoView::BackNegZ,
+        384,
+        336,
+        0.04,
+        0,
+    ));
+
     let mut doc = Document::new("Märchenhaus (180° Pop-Up)", CardSpec::default());
-    let aspect_h = (size.y / size.x.max(1e-3)).clamp(0.5, 1.5);
-    let aspect_d = (size.z / size.x.max(1e-3)).clamp(0.4, 1.2);
-    let house_w = 88.0;
-    let house_h = (house_w * aspect_h).round().clamp(48.0, 96.0);
-    let house_d = (house_w * 0.4 * aspect_d).round().clamp(24.0, 52.0);
-    let body_id = doc.add_mechanism(
-        "Märchenhaus-Körper",
+    doc.set_texture("front", popcraft_io::image_codec::base64_encode(&front_png));
+    doc.set_texture("back", popcraft_io::image_codec::base64_encode(&back_png));
+
+    let front_id = doc.add_mechanism(
+        "Märchenhaus (Vorn)",
         Rgb::new(236, 224, 198),
-        MechanismKind::ParallelBox {
-            y_min: 52.0,
-            y_max: 52.0 + house_w,
-            depth: house_d,
-            height: house_h * 0.62,
-        },
-    );
-    doc.add_child_mechanism(
-        "Satteldach (Rot)",
-        Rgb::new(204, 48, 42),
-        Some(body_id),
-        MechanismKind::ParallelTent {
-            y_min: 56.0,
-            y_max: 48.0 + house_w,
-            base_offset: house_d * 0.72,
-            panel_len: house_d * 1.15,
-        },
-    );
-    doc.add_mechanism(
-        "Hausfassade (Vorn)",
-        Rgb::new(214, 166, 86),
         MechanismKind::FloatingPlane {
-            y_origin: 36.0,
-            width: 96.0,
-            height: 78.0,
-            depth: 22.0,
-            silhouette: SilhouetteKind::Gable,
+            y_origin: 28.0,
+            width: 112.0,
+            height: 98.0,
+            depth: 28.0,
+            silhouette: SilhouetteKind::Rect,
         },
     );
-    doc.add_mechanism(
-        "Baum links",
-        Rgb::new(76, 146, 78),
+    doc.set_mechanism_texture(front_id, "front");
+
+    let back_id = doc.add_mechanism(
+        "Märchenhaus (Hinten)",
+        Rgb::new(224, 210, 184),
         MechanismKind::FloatingPlane {
-            y_origin: 24.0,
-            width: 44.0,
-            height: 52.0,
-            depth: 14.0,
-            silhouette: SilhouetteKind::Pine,
+            y_origin: 86.0,
+            width: 112.0,
+            height: 98.0,
+            depth: 28.0,
+            silhouette: SilhouetteKind::Rect,
         },
     );
+    doc.set_mechanism_texture(back_id, "back");
 
     let proj_path = out_dir.join("fairytale_house.popcraft");
     if let Err(err) = write_project(&doc, &proj_path) {
         eprintln!("Fehler beim Speichern von {}: {err}", proj_path.display());
         process::exit(1);
     }
-    println!("PopCraft-Projekt gespeichert: {}", proj_path.display());
+    println!(
+        "PopCraft-Projekt (inkl. eingebetteter Texturen) gespeichert: {}",
+        proj_path.display()
+    );
 }
