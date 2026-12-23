@@ -92,6 +92,20 @@ pub fn serialize_project(doc: &Document) -> String {
                     silhouette.key()
                 );
             }
+            MechanismKind::SideWall {
+                is_right,
+                x_offset,
+                y_min,
+                y_max,
+                height,
+            } => {
+                let side = u8::from(is_right);
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|sidewall|{side},{x_offset:.4},{y_min:.4},{y_max:.4},{height:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
         }
         if let Some(ref slot) = m.texture_slot {
             let _ = writeln!(s, "mtex={}|{}", m.id.0, escape_field(slot));
@@ -204,6 +218,16 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                         height: nums[2],
                         depth: nums[3],
                         silhouette: SilhouetteKind::from_key(fields[4]),
+                    }
+                }
+                "sidewall" => {
+                    let nums = parse_f64_list(parts[5], 5)?;
+                    MechanismKind::SideWall {
+                        is_right: nums[0] >= 0.5,
+                        x_offset: nums[1],
+                        y_min: nums[2],
+                        y_max: nums[3],
+                        height: nums[4],
                     }
                 }
                 other => return Err(format!("Unbekannter Mechanismus-Typ: {other}")),
