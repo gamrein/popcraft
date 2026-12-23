@@ -1,0 +1,649 @@
+//! Pure-Rust Wavefront `.obj` + `.mtl` + PNG loader and orthographic texture baker
+//! for turning textured 3D models (e.g. a fairytale house) into printable 180° pop-up templates.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use popcraft_math::{Vec2, Vec3};
+
+use crate::deflate::zlib_compress;
+use crate::error::IoError;
+use crate::image_codec::{decode_image_file, encode_png};
+use crate::texture::TextureImage;
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+
+/// Triangle with vertex positions and OBJ UV coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct TexturedTri {
+    pub verts: [Vec3; 3],
+    pub uvs: [Vec2; 3],
+}
+
+/// Loaded textured 3D model ready for orthographic pop-up baking.
+#[derive(Debug, Clone)]
+pub struct TexturedModel {
+    pub tris: Vec<TexturedTri>,
+    pub texture: TextureImage,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl TexturedModel {
+    pub fn size(&self) -> Vec3 {
+        self.max - self.min
+    }
+
+    pub fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+}
+
+/// Loads a Wavefront `.obj` together with its first referenced `map_Kd` PNG/BMP/PPM texture.
+pub fn load_textured_obj(obj_path: &Path) -> Result<TexturedModel, IoError> {
+    let text = fs::read_to_string(obj_path)?;
+    let base_dir = obj_path.parent().unwrap_or_else(|| Path::new("."));
+
+    let mut positions = Vec::new();
+    let mut texcoords = Vec::new();
+    let mut tris = Vec::new();
+    let mut mtl_file: Option<String> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(keyword) = parts.next() else {
+            continue;
+        };
+        match keyword {
+            "mtllib" => {
+                if let Some(name) = line.strip_prefix("mtllib").map(str::trim) {
+                    mtl_file = Some(name.to_string());
+                }
+            }
+            "v" => {
+                let x = parse_next_f64(&mut parts)?;
+                let y = parse_next_f64(&mut parts)?;
+                let z = parse_next_f64(&mut parts)?;
+                positions.push(Vec3::new(x, y, z));
+            }
+            "vt" => {
+                let u = parse_next_f64(&mut parts)?;
+                let v = parse_next_f64(&mut parts).unwrap_or(0.0);
+                texcoords.push(Vec2::new(u, v));
+            }
+            "f" => {
+                let mut face_items = Vec::new();
+                for tok in parts {
+                    let mut segs = tok.split('/');
+                    let vi_raw: isize = segs
+                        .next()
+                        .ok_or_else(|| IoError::Parse {
+                            format: "OBJ",
+                            line: None,
+                            message: format!("missing vertex index in '{tok}'"),
+                        })?
+                        .parse()
+                        .map_err(|_| IoError::Parse {
+                            format: "OBJ",
+                            line: None,
+                            message: format!("invalid vertex index in '{tok}'"),
+                        })?;
+                    let vi = resolve_index(vi_raw, positions.len())?;
+                    let ti = segs
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .and_then(|s| s.parse::<isize>().ok())
+                        .and_then(|raw| resolve_index(raw, texcoords.len()).ok());
+                    face_items.push((vi, ti));
+                }
+                for i in 1..face_items.len().saturating_sub(1) {
+                    let (v0, t0) = face_items[0];
+                    let (v1, t1) = face_items[i];
+                    let (v2, t2) = face_items[i + 1];
+                    tris.push(TexturedTri {
+                        verts: [positions[v0], positions[v1], positions[v2]],
+                        uvs: [
+                            t0.map_or(Vec2::ZERO, |idx| texcoords[idx]),
+                            t1.map_or(Vec2::ZERO, |idx| texcoords[idx]),
+                            t2.map_or(Vec2::ZERO, |idx| texcoords[idx]),
+                        ],
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if positions.is_empty() || tris.is_empty() {
+        return Err(IoError::Parse {
+            format: "OBJ",
+            line: None,
+            message: "OBJ contains no geometry".to_string(),
+        });
+    }
+
+    let mut min = positions[0];
+    let mut max = positions[0];
+    for &p in &positions[1..] {
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        min.z = min.z.min(p.z);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+        max.z = max.z.max(p.z);
+    }
+
+    let tex_path = mtl_file
+        .and_then(|mtl_name| find_map_kd(&base_dir.join(mtl_name)).ok().flatten())
+        .map(|rel| base_dir.join(rel))
+        .ok_or_else(|| IoError::Parse {
+            format: "MTL",
+            line: None,
+            message: "no map_Kd texture referenced in MTL".to_string(),
+        })?;
+    let texture = decode_image_file(&tex_path)?;
+
+    Ok(TexturedModel {
+        tris,
+        texture,
+        min,
+        max,
+    })
+}
+
+fn find_map_kd(mtl_path: &Path) -> Result<Option<String>, IoError> {
+    let text = fs::read_to_string(mtl_path)?;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(rest) = line.strip_prefix("map_Kd") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn parse_next_f64<'a>(parts: &mut impl Iterator<Item = &'a str>) -> Result<f64, IoError> {
+    parts
+        .next()
+        .ok_or_else(|| IoError::Parse {
+            format: "OBJ",
+            line: None,
+            message: "missing float component".to_string(),
+        })?
+        .parse::<f64>()
+        .map_err(|_| IoError::Parse {
+            format: "OBJ",
+            line: None,
+            message: "invalid float value".to_string(),
+        })
+}
+
+fn resolve_index(raw: isize, len: usize) -> Result<usize, IoError> {
+    let idx = match raw.cmp(&0) {
+        std::cmp::Ordering::Greater => raw - 1,
+        std::cmp::Ordering::Less => len.cast_signed() + raw,
+        std::cmp::Ordering::Equal => -1,
+    };
+    if idx < 0 || idx >= len.cast_signed() {
+        return Err(IoError::Parse {
+            format: "OBJ",
+            line: None,
+            message: format!("index {raw} out of bounds (len={len})"),
+        });
+    }
+    Ok(idx.cast_unsigned())
+}
+
+/// Cardinal orthographic view direction for baking a 3D model into pop-up panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrthoView {
+    FrontPosZ,
+    BackNegZ,
+    RightPosX,
+    LeftNegX,
+    TopPosY,
+}
+
+impl OrthoView {
+    fn project(self, p: Vec3) -> (f64, f64, f64) {
+        match self {
+            Self::FrontPosZ => (p.x, p.y, p.z),
+            Self::BackNegZ => (-p.x, p.y, -p.z),
+            Self::RightPosX => (-p.z, p.y, p.x),
+            Self::LeftNegX => (p.z, p.y, -p.x),
+            Self::TopPosY => (p.x, -p.z, p.y),
+        }
+    }
+}
+
+/// Renders an orthographic Z-buffered RGBA8 snapshot of `model` from `view` into a
+/// `width_px x height_px` canvas, preserving aspect ratio inside the model's projected bounds.
+pub fn render_ortho_view(
+    model: &TexturedModel,
+    view: OrthoView,
+    width_px: u32,
+    height_px: u32,
+    pad_frac: f64,
+    bleed_px: u32,
+) -> TextureImage {
+    let w = width_px as usize;
+    let h = height_px as usize;
+    let mut rgba = vec![0u8; w * h * 4];
+    let mut zbuf = vec![f64::NEG_INFINITY; w * h];
+
+    let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+    for tri in &model.tris {
+        for &v in &tri.verts {
+            let (u, vv, _) = view.project(v);
+            min_u = min_u.min(u);
+            max_u = max_u.max(u);
+            min_v = min_v.min(vv);
+            max_v = max_v.max(vv);
+        }
+    }
+    let u_span = (max_u - min_u).max(1e-6);
+    let v_span = (max_v - min_v).max(1e-6);
+    let u_c = f64::midpoint(min_u, max_u);
+    let v_c = f64::midpoint(min_v, max_v);
+    let scale = (f64::from(width_px) * (1.0 - 2.0 * pad_frac) / u_span)
+        .min(f64::from(height_px) * (1.0 - 2.0 * pad_frac) / v_span);
+
+    let half_w = f64::from(width_px) * 0.5;
+    let half_h = f64::from(height_px) * 0.5;
+
+    for tri in &model.tris {
+        let p0 = view.project(tri.verts[0]);
+        let p1 = view.project(tri.verts[1]);
+        let p2 = view.project(tri.verts[2]);
+
+        let x0 = half_w + (p0.0 - u_c) * scale;
+        let y0 = half_h - (p0.1 - v_c) * scale;
+        let x1 = half_w + (p1.0 - u_c) * scale;
+        let y1 = half_h - (p1.1 - v_c) * scale;
+        let x2 = half_w + (p2.0 - u_c) * scale;
+        let y2 = half_h - (p2.1 - v_c) * scale;
+
+        let denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+        if denom.abs() < 1e-8 {
+            continue;
+        }
+        let inv_d = 1.0 / denom;
+
+        let min_x = x0.min(x1).min(x2).floor().max(0.0) as usize;
+        let max_x = x0.max(x1).max(x2).ceil().min(f64::from(width_px - 1)) as usize;
+        let min_y = y0.min(y1).min(y2).floor().max(0.0) as usize;
+        let max_y = y0.max(y1).max(y2).ceil().min(f64::from(height_px - 1)) as usize;
+
+        for py in min_y..=max_y {
+            let fpy = py as f64 + 0.5;
+            for px in min_x..=max_x {
+                let fpx = px as f64 + 0.5;
+                let w0 = ((y1 - y2) * (fpx - x2) + (x2 - x1) * (fpy - y2)) * inv_d;
+                let w1 = ((y2 - y0) * (fpx - x2) + (x0 - x2) * (fpy - y2)) * inv_d;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let z = w0 * p0.2 + w1 * p1.2 + w2 * p2.2;
+                let idx = py * w + px;
+                if z > zbuf[idx] {
+                    zbuf[idx] = z;
+                    let uv = tri.uvs[0] * w0 + tri.uvs[1] * w1 + tri.uvs[2] * w2;
+                    let col = model.texture.sample_uv(uv);
+                    let pidx = idx * 4;
+                    rgba[pidx] = col[0];
+                    rgba[pidx + 1] = col[1];
+                    rgba[pidx + 2] = col[2];
+                    rgba[pidx + 3] = 255;
+                }
+            }
+        }
+    }
+
+    let mut img = TextureImage {
+        width: width_px,
+        height: height_px,
+        rgba,
+    };
+    if bleed_px > 0 {
+        img.dilate_bleed(bleed_px);
+    }
+    img
+}
+
+/// Saves a 2x2 contact sheet PNG showing all four sides (`Front`, `Right`, `Back`, `Left`)
+/// over a dark slate background for quick visual verification.
+pub fn write_contact_sheet_png(model: &TexturedModel, path: &Path) -> Result<(), IoError> {
+    let cell = 420u32;
+    let views = [
+        render_ortho_view(model, OrthoView::FrontPosZ, cell, cell, 0.06, 0),
+        render_ortho_view(model, OrthoView::RightPosX, cell, cell, 0.06, 0),
+        render_ortho_view(model, OrthoView::BackNegZ, cell, cell, 0.06, 0),
+        render_ortho_view(model, OrthoView::LeftNegX, cell, cell, 0.06, 0),
+    ];
+    let sw = cell * 2;
+    let sh = cell * 2;
+    let mut sheet = vec![0u8; (sw as usize) * (sh as usize) * 4];
+    for (vi, view) in views.iter().enumerate() {
+        let flat = view.composite_on_rgb([34, 40, 52]);
+        let ox = ((vi % 2) as u32) * cell;
+        let oy = ((vi / 2) as u32) * cell;
+        for y in 0..cell {
+            for x in 0..cell {
+                let sidx = ((y * cell + x) * 4) as usize;
+                let didx = (((oy + y) * sw + (ox + x)) * 4) as usize;
+                sheet[didx..didx + 4].copy_from_slice(&flat.rgba[sidx..sidx + 4]);
+            }
+        }
+    }
+    let img = TextureImage {
+        width: sw,
+        height: sh,
+        rgba: sheet,
+    };
+    fs::write(path, encode_png(&img))?;
+    Ok(())
+}
+
+/// Writes a 2-page 1:1 millimeter printable **textured Pop-Up PDF** generated from a real 3D model:
+/// - Page 1 (A4 landscape): Base card spread with top-down garden ground, spine fold & glue targets
+/// - Page 2 (A4 landscape): Baked front facade, back facade, left wall, and right wall with
+///   cut outlines, mountain/valley center folds, glue tabs, bleed, and 50 mm calibration bar.
+pub fn write_textured_popup_pdf(
+    model: &TexturedModel,
+    title: &str,
+    front_view: OrthoView,
+    back_view: OrthoView,
+    left_view: OrthoView,
+    right_view: OrthoView,
+    path: &Path,
+) -> Result<(), IoError> {
+    let sheet_width_mm = 297.0_f64;
+    let sheet_height_mm = 210.0_f64;
+    let sheet_width_pt = sheet_width_mm * MM_TO_PT;
+    let sheet_height_pt = sheet_height_mm * MM_TO_PT;
+
+    // Bake crisp textured views (~160 DPI equivalent at ~90 mm card size) with 6px bleed
+    let tex_front = render_ortho_view(model, front_view, 520, 460, 0.05, 6);
+    let tex_back = render_ortho_view(model, back_view, 520, 460, 0.05, 6);
+    let tex_left = render_ortho_view(model, left_view, 360, 320, 0.05, 5);
+    let tex_right = render_ortho_view(model, right_view, 360, 320, 0.05, 5);
+    let tex_top = render_ortho_view(model, OrthoView::TopPosY, 560, 420, 0.06, 6);
+
+    // Build compressed RGB image streams for PDF /FlateDecode
+    let imgs = [
+        (&tex_front, "ImF"),
+        (&tex_back, "ImB"),
+        (&tex_left, "ImL"),
+        (&tex_right, "ImR"),
+        (&tex_top, "ImT"),
+    ];
+
+    // Page 1: Base card spread (240 x 170 mm centered on A4 landscape)
+    let spread_w = 240.0_f64;
+    let spread_h = 170.0_f64;
+    let ox = (sheet_width_mm - spread_w) * 0.5;
+    let oy = (sheet_height_mm - spread_h) * 0.5;
+    let spine_x = ox + spread_w * 0.5;
+
+    let mut p1 = String::new();
+    // Soft meadow backdrop
+    let _ = writeln!(p1, "0.94 0.96 0.91 rg");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} {:.2} {:.2} re f",
+        ox * MM_TO_PT,
+        oy * MM_TO_PT,
+        spread_w * MM_TO_PT,
+        spread_h * MM_TO_PT
+    );
+    // Top-down model footprint printed lightly on center of spread
+    let top_w = 110.0_f64;
+    let top_h = 82.5_f64;
+    let _ = writeln!(
+        p1,
+        "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /ImT Do Q",
+        top_w * MM_TO_PT,
+        top_h * MM_TO_PT,
+        (spine_x - top_w * 0.5) * MM_TO_PT,
+        (oy + 42.0) * MM_TO_PT
+    );
+    // Card outline & spine valley fold
+    let _ = writeln!(p1, "0.1 0.1 0.1 RG 0.9 w [] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} {:.2} {:.2} re S",
+        ox * MM_TO_PT,
+        oy * MM_TO_PT,
+        spread_w * MM_TO_PT,
+        spread_h * MM_TO_PT
+    );
+    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.8 w [6 3 2 3] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        spine_x * MM_TO_PT,
+        oy * MM_TO_PT,
+        spine_x * MM_TO_PT,
+        (oy + spread_h) * MM_TO_PT
+    );
+    // Glue targets for front billboard (1L/1R) & back billboard (2L/2R)
+    for (x0, y0, w, h, rgb, lbl) in [
+        (spine_x - 56.0, oy + 26.0, 8.0, 22.0, "0.86 0.25 0.20", "1L"),
+        (spine_x + 48.0, oy + 26.0, 8.0, 22.0, "0.86 0.25 0.20", "1R"),
+        (spine_x - 42.0, oy + 96.0, 8.0, 20.0, "0.20 0.45 0.82", "2L"),
+        (spine_x + 34.0, oy + 96.0, 8.0, 20.0, "0.20 0.45 0.82", "2R"),
+    ] {
+        let _ = writeln!(p1, "{rgb} RG 0.7 w [3 2] 0 d");
+        let _ = writeln!(
+            p1,
+            "{:.2} {:.2} {:.2} {:.2} re S",
+            x0 * MM_TO_PT,
+            y0 * MM_TO_PT,
+            w * MM_TO_PT,
+            h * MM_TO_PT
+        );
+        let _ = writeln!(
+            p1,
+            "0.1 0.1 0.1 rg BT /F1 7 Tf {:.2} {:.2} Td ({lbl}) Tj ET",
+            (x0 + 1.2) * MM_TO_PT,
+            (y0 + h * 0.4) * MM_TO_PT
+        );
+    }
+    let _ = writeln!(
+        p1,
+        "0.1 0.1 0.1 rg BT /F1 10 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 1: Grundkarte]) Tj ET",
+        14.0 * MM_TO_PT,
+        (sheet_height_mm - 10.0) * MM_TO_PT,
+        pdf_escape(title)
+    );
+    let _ = writeln!(p1, "0.1 0.1 0.1 RG 1.0 w [] 0 d");
+    let _ = writeln!(
+        p1,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        14.0 * MM_TO_PT,
+        9.0 * MM_TO_PT,
+        64.0 * MM_TO_PT,
+        9.0 * MM_TO_PT
+    );
+    let _ = writeln!(
+        p1,
+        "BT /F1 7 Tf {:.2} {:.2} Td (50 mm Kontrollmass - 100% Skalierung drucken!) Tj ET",
+        66.0 * MM_TO_PT,
+        7.5 * MM_TO_PT
+    );
+
+    // Page 2: Baked textured pop-up cutouts with fold lines & glue tabs
+    let mut p2 = String::new();
+    let _ = writeln!(
+        p2,
+        "0.1 0.1 0.1 rg BT /F1 10 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 2: Texturierte Bastelteile mit Bleed]) Tj ET",
+        14.0 * MM_TO_PT,
+        (sheet_height_mm - 10.0) * MM_TO_PT,
+        pdf_escape(title)
+    );
+
+    let panels = [
+        ("ImF", 22.0, 96.0, 108.0, 95.5, "1: Vorderseite (Hausfassade)", "1L", "1R"),
+        ("ImB", 162.0, 96.0, 108.0, 95.5, "2: Rueckseite (Hinterfassade)", "2L", "2R"),
+        ("ImL", 32.0, 18.0, 86.0, 76.0, "3: Linke Seitenwand", "3L", "3R"),
+        ("ImR", 172.0, 18.0, 86.0, 76.0, "4: Rechte Seitenwand", "4L", "4R"),
+    ];
+    for (img_key, px, py, pw, ph, label, tab_l, tab_r) in panels {
+        // Textured panel image
+        let _ = writeln!(
+            p2,
+            "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{img_key} Do Q",
+            pw * MM_TO_PT,
+            ph * MM_TO_PT,
+            px * MM_TO_PT,
+            py * MM_TO_PT
+        );
+        // Outer cut border + glue tabs (8 mm wide on bottom left/right)
+        let tab_w = 8.0_f64;
+        let tab_h = 20.0_f64;
+        let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.8 w [] 0 d");
+        let _ = writeln!(
+            p2,
+            "{:.2} {:.2} {:.2} {:.2} re S",
+            px * MM_TO_PT,
+            py * MM_TO_PT,
+            pw * MM_TO_PT,
+            ph * MM_TO_PT
+        );
+        // Left & right glue tabs
+        for (tx, tl) in [(px - tab_w, tab_l), (px + pw, tab_r)] {
+            let _ = writeln!(p2, "0.95 0.95 0.92 rg");
+            let _ = writeln!(
+                p2,
+                "{:.2} {:.2} {:.2} {:.2} re f",
+                tx * MM_TO_PT,
+                py * MM_TO_PT,
+                tab_w * MM_TO_PT,
+                tab_h * MM_TO_PT
+            );
+            let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.6 w [] 0 d");
+            let _ = writeln!(
+                p2,
+                "{:.2} {:.2} {:.2} {:.2} re S",
+                tx * MM_TO_PT,
+                py * MM_TO_PT,
+                tab_w * MM_TO_PT,
+                tab_h * MM_TO_PT
+            );
+            let _ = writeln!(
+                p2,
+                "0.2 0.2 0.2 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({tl}) Tj ET",
+                (tx + 1.5) * MM_TO_PT,
+                (py + tab_h * 0.4) * MM_TO_PT
+            );
+        }
+        // Center mountain fold (red dashed)
+        let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.65 w [6 3] 0 d");
+        let _ = writeln!(
+            p2,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            (px + pw * 0.5) * MM_TO_PT,
+            py * MM_TO_PT,
+            (px + pw * 0.5) * MM_TO_PT,
+            (py + ph) * MM_TO_PT
+        );
+        // Label above piece
+        let _ = writeln!(
+            p2,
+            "0.15 0.15 0.15 rg BT /F1 8 Tf {:.2} {:.2} Td ({}) Tj ET",
+            px * MM_TO_PT,
+            (py + ph + 2.0) * MM_TO_PT,
+            pdf_escape(label)
+        );
+    }
+
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = vec![0usize];
+
+    let push_bytes = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, header: &str, data: &[u8]| {
+        offsets.push(pdf.len());
+        let id = offsets.len() - 1;
+        pdf.extend_from_slice(format!("{id} 0 obj\n{header}\nstream\n").as_bytes());
+        pdf.extend_from_slice(data);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    };
+    let push_obj = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &str| {
+        offsets.push(pdf.len());
+        let id = offsets.len() - 1;
+        pdf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+
+    // 1: Catalog, 2: Pages, 3: Page1, 4: Page2, 5: Font, 6: Content1, 7: Content2, 8..12: Images
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sheet_width_pt:.2} {sheet_height_pt:.2}] /Resources << /Font << /F1 5 0 R >> /XObject << /ImT 12 0 R >> >> /Contents 6 0 R >>"
+        ),
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sheet_width_pt:.2} {sheet_height_pt:.2}] /Resources << /Font << /F1 5 0 R >> /XObject << /ImF 8 0 R /ImB 9 0 R /ImL 10 0 R /ImR 11 0 R >> >> /Contents 7 0 R >>"
+        ),
+    );
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_bytes(
+        &mut pdf,
+        &mut offsets,
+        &format!("<< /Length {} >>", p1.len()),
+        p1.as_bytes(),
+    );
+    push_bytes(
+        &mut pdf,
+        &mut offsets,
+        &format!("<< /Length {} >>", p2.len()),
+        p2.as_bytes(),
+    );
+
+    for (img, _key) in imgs {
+        let rgb = img.to_rgb_on_white();
+        let comp = zlib_compress(&rgb);
+        let hdr = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>",
+            img.width,
+            img.height,
+            comp.len()
+        );
+        push_bytes(&mut pdf, &mut offsets, &hdr, &comp);
+    }
+
+    let xref_pos = pdf.len();
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len());
+    for off in &offsets[1..] {
+        let _ = writeln!(xref, "{off:010} 00000 n ");
+    }
+    let _ = write!(
+        xref,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+        offsets.len()
+    );
+    pdf.extend_from_slice(xref.as_bytes());
+    fs::write(path, pdf)?;
+    Ok(())
+}
+
+fn pdf_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}
