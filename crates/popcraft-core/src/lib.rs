@@ -122,6 +122,15 @@ pub enum MechanismKind {
         depth: f64,
         silhouette: SilhouetteKind,
     },
+    /// Upright side wall glued along `x = ±x_offset` on either the left or right base page,
+    /// spanning `y_min..=y_max` and rising `height` along `+Z` (folds 100% flat at 0°).
+    SideWall {
+        is_right: bool,
+        x_offset: f64,
+        y_min: f64,
+        y_max: f64,
+        height: f64,
+    },
 }
 
 /// A single placed pop-up mechanism.
@@ -445,6 +454,36 @@ impl Mechanism {
                     });
                 }
             }
+            MechanismKind::SideWall {
+                is_right,
+                x_offset,
+                y_min,
+                y_max,
+                height,
+            } => {
+                let p_front_bot = base_page_point(is_right, x_offset, y_min, open_angle_rad);
+                let p_back_bot = base_page_point(is_right, x_offset, y_max, open_angle_rad);
+                let rise = Vec3::new(0.0, 0.0, height);
+                let p_front_top = p_front_bot + rise;
+                let p_back_top = p_back_bot + rise;
+
+                // Orient horizontal UV so exterior side view matches OrthoView LeftNegX / RightPosX
+                let (u_front, u_back) = if is_right { (1.0, 0.0) } else { (0.0, 1.0) };
+                panels.push(Panel3D {
+                    vertices: vec![p_front_bot, p_back_bot, p_back_top, p_front_top],
+                    color: self.color,
+                    label: self.name.clone(),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: self.texture_slot.clone(),
+                    uvs: vec![
+                        Vec2::new(u_front, 1.0),
+                        Vec2::new(u_back, 1.0),
+                        Vec2::new(u_back, 0.0),
+                        Vec2::new(u_front, 0.0),
+                    ],
+                });
+            }
         }
         panels
     }
@@ -727,6 +766,35 @@ impl Mechanism {
                     texture_rect: Some((0.0, 0.0, width, height)),
                 }
             }
+            MechanismKind::SideWall {
+                is_right,
+                y_min,
+                y_max,
+                height,
+                ..
+            } => {
+                let w = (y_max - y_min).max(1.0);
+                let total_h = height + tab_w;
+                segments.push(Segment2D { a: Vec2::new(0.0, 0.0), b: Vec2::new(w, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(w, 0.0), b: Vec2::new(w, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(w, total_h), b: Vec2::new(0.0, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, total_h), b: Vec2::new(0.0, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, height), b: Vec2::new(w, height), kind: LineKind::Valley });
+                let side_tag = if is_right { "R" } else { "L" };
+                annotations.push((Vec2::new(w * 0.5, height + tab_w * 0.5), format!("{}{side_tag}", self.id.0)));
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: w,
+                    height: total_h,
+                    segments,
+                    annotations,
+                    embedded_targets: Vec::new(),
+                    texture_slot: self.texture_slot.clone(),
+                    texture_rect: Some((0.0, 0.0, w, height)),
+                }
+            }
         }
     }
 
@@ -887,6 +955,30 @@ impl Mechanism {
                         ],
                     },
                 ]
+            }
+            MechanismKind::SideWall {
+                is_right,
+                x_offset,
+                y_min,
+                y_max,
+                ..
+            } => {
+                let (x0, x1, tag) = if is_right {
+                    (x_offset, x_offset + tab_w, "R")
+                } else {
+                    (-x_offset - tab_w, -x_offset, "L")
+                };
+                vec![GlueTarget2D {
+                    id: self.id,
+                    label: format!("{}{tag}", self.id.0),
+                    color: self.color,
+                    quad: [
+                        Vec2::new(x0, y_min),
+                        Vec2::new(x1, y_min),
+                        Vec2::new(x1, y_max),
+                        Vec2::new(x0, y_max),
+                    ],
+                }]
             }
         }
     }
@@ -1390,6 +1482,40 @@ impl Document {
                         });
                     }
                     if y_origin < -eps || y_origin + height > h + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!("{}: ragt über obere/untere Kartenkante hinaus.", m.name),
+                        });
+                    }
+                }
+                MechanismKind::SideWall {
+                    x_offset,
+                    y_min,
+                    y_max,
+                    height,
+                    ..
+                } => {
+                    if y_max <= y_min || height <= 1.0 {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: y_max > y_min und height > 1 mm erforderlich.", m.name),
+                        });
+                    }
+                    if x_offset + height > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: Überstand zugeklappt ({:.1} mm > Kartenbreite {:.1} mm).",
+                                m.name,
+                                x_offset + height,
+                                w
+                            ),
+                        });
+                    }
+                    if y_min < -eps || y_max > h + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
