@@ -463,7 +463,7 @@ impl PopCraftApp {
             cx,
             cy,
             scale,
-            4,
+            2,
         );
 
         for poly in polys {
@@ -473,8 +473,8 @@ impl PopCraftApp {
                 .into_iter()
                 .map(|(px, py)| Pos2::new(px as f32, py as f32))
                 .collect();
-            // Thin matching hairline avoids anti-aliasing seams between subdivided fill tiles
-            painter.add(Shape::convex_polygon(pts, fill, Stroke::new(0.6, fill)));
+            // Zero-width/minimal matching stroke avoids visible grid lines inside flat solid faces
+            painter.add(Shape::convex_polygon(pts, fill, Stroke::new(0.25, fill)));
 
             let is_selected = self.selected.is_some() && poly.mechanism_id == self.selected;
             let (stroke_w, stroke_col) = if is_selected {
