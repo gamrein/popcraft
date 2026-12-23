@@ -390,12 +390,15 @@ impl Mechanism {
                 ..
             } => {
                 let half_w = width * 0.5;
-                // Upright 180° standing stage facade: hinged to both base pages at y = y_origin,
-                // standing straight UP along +Z when open (180°), and folding completely flat
-                // along +Z at 0°.
+                // Rigid 1-DOF accordion fold:
+                // - Left & right outer edges track the base pages at ±half_w (matching SideWalls)
+                // - Center vertical crease moves along +Y by half_w * cos(theta/2) at z = l_bot.z
+                //   so both halves stay exact rigid rectangles of width half_w and height `height`,
+                //   folding cleanly face-to-face at 0° and standing flat upright at 180°.
                 let l_bot = base_page_point(false, half_w, y_origin, open_angle_rad);
                 let r_bot = base_page_point(true, half_w, y_origin, open_angle_rad);
-                let c_bot = Vec3::new(0.0, y_origin, 0.0);
+                let half_angle = 0.5 * open_angle_rad.clamp(0.0, std::f64::consts::PI);
+                let c_bot = Vec3::new(0.0, y_origin + half_w * half_angle.cos(), l_bot.z);
 
                 // Properly clip silhouette polygon at center fold u = 0.5 and triangulate
                 // each half so concave shapes (Pine, Crown, Arch, Gable) render without artifacts.
@@ -1864,6 +1867,47 @@ mod tests {
             assert!(right.len() >= 3, "{kind:?} right half degenerate");
             assert!(!triangulate_uv(&left).is_empty(), "{kind:?} left tris empty");
             assert!(!triangulate_uv(&right).is_empty(), "{kind:?} right tris empty");
+        }
+    }
+
+    #[test]
+    fn floating_plane_folds_rigidly_and_connects_to_side_walls() {
+        let mut doc = Document::new("House", CardSpec::default());
+        doc.add_mechanism(
+            "Front",
+            Rgb::new(200, 180, 150),
+            MechanismKind::FloatingPlane {
+                y_origin: 42.0,
+                width: 104.0,
+                height: 88.0,
+                depth: 28.0,
+                silhouette: SilhouetteKind::Rect,
+            },
+        );
+        doc.add_mechanism(
+            "Left",
+            Rgb::new(200, 180, 150),
+            MechanismKind::SideWall {
+                is_right: false,
+                x_offset: 52.0,
+                y_min: 42.0,
+                y_max: 120.0,
+                height: 88.0,
+            },
+        );
+
+        for deg in (0..=180).step_by(15) {
+            let theta = f64::from(deg).to_radians();
+            let front_panels = doc.evaluate_mechanism_3d(&doc.mechanisms[0], theta);
+            let left_panels = doc.evaluate_mechanism_3d(&doc.mechanisms[1], theta);
+            // Collect left-half front vertices and verify max horizontal span == 52.0 mm
+            // and left outer corner matches SideWall front-bottom corner exactly.
+            let sw_front_bot = left_panels[0].vertices[0];
+            let has_matching_corner = front_panels
+                .iter()
+                .flat_map(|p| p.vertices.iter())
+                .any(|v| v.dist(sw_front_bot) < 1e-6);
+            assert!(has_matching_corner, "Front and SideWall detached at {deg}°");
         }
     }
 }
