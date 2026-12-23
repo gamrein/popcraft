@@ -600,9 +600,15 @@ impl PopCraftApp {
 
         let spread_w = self.engine.doc.card.spread_width_mm();
         let spread_h = self.engine.doc.card.page_height_mm;
+        let parts_top_mm = spread_h + 14.0;
+        let packed = pack_pieces(&self.engine.doc, spread_w + 20.0, 0.0, 10.0);
+        let parts_bottom_mm = packed
+            .iter()
+            .map(|p| parts_top_mm + p.y + p.piece.height)
+            .fold(spread_h, f64::max);
         let fit_scale = ((f64::from(rect.width()) - 40.0) / spread_w.max(100.0))
-            .min((f64::from(rect.height()) - 140.0) / spread_h.max(100.0))
-            .max(0.5) as f32;
+            .min((f64::from(rect.height()) - 56.0) / parts_bottom_mm.max(100.0))
+            .max(0.4) as f32;
         let px_per_mm = fit_scale * self.sheet_zoom;
 
         let origin = rect.min + egui::vec2(20.0, 38.0) + self.sheet_pan;
@@ -673,8 +679,6 @@ impl PopCraftApp {
         }
 
         // Packed cut pieces below the card (including embedded child glue targets)
-        let parts_top_mm = spread_h + 14.0;
-        let packed = pack_pieces(&self.engine.doc, spread_w + 20.0, 0.0, 10.0);
         for pp in &packed {
             let ox = pp.x;
             let oy = parts_top_mm + pp.y;
@@ -709,6 +713,21 @@ impl PopCraftApp {
                     Color32::from_rgb(30, 41, 59)
                 },
             );
+            if let Some(ref slot) = pp.piece.texture_slot
+                && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
+                && let Some(tex) = self.gpu_textures.get(slot)
+            {
+                let img_rect = Rect::from_min_max(
+                    to_screen(ox + tx, oy + ty),
+                    to_screen(ox + tx + tw, oy + ty + th),
+                );
+                painter.image(
+                    tex.id(),
+                    img_rect,
+                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             for seg in &pp.piece.segments {
                 let stroke = match seg.kind {
                     LineKind::Cut => Stroke::new(
@@ -729,6 +748,19 @@ impl PopCraftApp {
                         to_screen(ox + seg.b.x, oy + seg.b.y),
                     ],
                     stroke,
+                );
+            }
+            for (pos, text) in &pp.piece.annotations {
+                painter.text(
+                    to_screen(ox + pos.x, oy + pos.y),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(9.5),
+                    if self.dark_mode {
+                        Color32::from_rgb(203, 213, 225)
+                    } else {
+                        Color32::from_rgb(40, 40, 40)
+                    },
                 );
             }
             for gt in &pp.piece.embedded_targets {
