@@ -386,42 +386,44 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                 });
 
-                // Decorative silhouette cutout (split into left/right halves along center fold)
+                // Properly clip silhouette polygon at center fold u = 0.5 and triangulate
+                // each half so concave shapes (Pine, Crown, Arch, Gable) render without artifacts.
                 let poly = silhouette.polygon_uv();
-                let mut left_verts = Vec::new();
-                let mut right_verts = Vec::new();
-                for (u, v) in poly {
-                    let pt = if u <= 0.5 {
-                        let t = u * 2.0; // 0 = left edge, 1 = center fold
-                        l_top.lerp(center_top, t) + Vec3::new(0.0, v * height, 0.0)
+                let to_world = |u: f64, v: f64| -> Vec3 {
+                    if u <= 0.5 {
+                        l_top.lerp(center_top, u * 2.0) + Vec3::new(0.0, v * height, 0.0)
                     } else {
-                        let t = (u - 0.5) * 2.0; // 0 = center fold, 1 = right edge
-                        center_top.lerp(r_top, t) + Vec3::new(0.0, v * height, 0.0)
-                    };
-                    if u <= 0.5 + 1e-6 {
-                        left_verts.push(pt);
+                        center_top.lerp(r_top, (u - 0.5) * 2.0) + Vec3::new(0.0, v * height, 0.0)
                     }
-                    if u >= 0.5 - 1e-6 {
-                        right_verts.push(pt);
-                    }
-                }
-                if left_verts.len() >= 3 {
+                };
+                let left_uv = clip_poly_u(&poly, 0.5, true);
+                let right_uv = clip_poly_u(&poly, 0.5, false);
+                let right_col = Rgb::new(
+                    self.color.r.saturating_sub(14),
+                    self.color.g.saturating_sub(14),
+                    self.color.b.saturating_sub(14),
+                );
+                for tri in triangulate_uv(&left_uv) {
                     panels.push(Panel3D {
-                        vertices: left_verts,
+                        vertices: vec![
+                            to_world(tri[0].0, tri[0].1),
+                            to_world(tri[1].0, tri[1].1),
+                            to_world(tri[2].0, tri[2].1),
+                        ],
                         color: self.color,
                         label: format!("{} L", self.name),
                         is_base_page: false,
                         mechanism_id: Some(self.id),
                     });
                 }
-                if right_verts.len() >= 3 {
+                for tri in triangulate_uv(&right_uv) {
                     panels.push(Panel3D {
-                        vertices: right_verts,
-                        color: Rgb::new(
-                            self.color.r.saturating_sub(14),
-                            self.color.g.saturating_sub(14),
-                            self.color.b.saturating_sub(14),
-                        ),
+                        vertices: vec![
+                            to_world(tri[0].0, tri[0].1),
+                            to_world(tri[1].0, tri[1].1),
+                            to_world(tri[2].0, tri[2].1),
+                        ],
+                        color: right_col,
                         label: format!("{} R", self.name),
                         is_base_page: false,
                         mechanism_id: Some(self.id),
@@ -1387,6 +1389,106 @@ fn panels_collide(a: &[Panel3D], b: &[Panel3D]) -> bool {
     false
 }
 
+/// Sutherland-Hodgman clip of a 2D UV polygon against the vertical line `u = split_u`.
+fn clip_poly_u(poly: &[(f64, f64)], split_u: f64, keep_left: bool) -> Vec<(f64, f64)> {
+    let n = poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let inside = |u: f64| if keep_left { u <= split_u + 1e-9 } else { u >= split_u - 1e-9 };
+    let mut out = Vec::new();
+    for i in 0..n {
+        let cur = poly[i];
+        let prev = poly[(i + n - 1) % n];
+        let cur_in = inside(cur.0);
+        let prev_in = inside(prev.0);
+        if cur_in != prev_in && (cur.0 - prev.0).abs() > 1e-12 {
+            let t = (split_u - prev.0) / (cur.0 - prev.0);
+            out.push((split_u, prev.1 + t * (cur.1 - prev.1)));
+        }
+        if cur_in {
+            out.push(cur);
+        }
+    }
+    // Remove duplicate consecutive vertices
+    let mut dedup: Vec<(f64, f64)> = Vec::with_capacity(out.len());
+    for pt in out {
+        if dedup
+            .last()
+            .is_none_or(|last| (last.0 - pt.0).abs() > 1e-6 || (last.1 - pt.1).abs() > 1e-6)
+        {
+            dedup.push(pt);
+        }
+    }
+    if dedup.len() >= 2
+        && (dedup[0].0 - dedup[dedup.len() - 1].0).abs() <= 1e-6
+        && (dedup[0].1 - dedup[dedup.len() - 1].1).abs() <= 1e-6
+    {
+        dedup.pop();
+    }
+    dedup
+}
+
+/// Ear-clipping triangulation for a simple 2D polygon (works for concave silhouettes).
+fn triangulate_uv(poly: &[(f64, f64)]) -> Vec<[(f64, f64); 3]> {
+    let mut rem: Vec<(f64, f64)> = poly.to_vec();
+    if rem.len() < 3 {
+        return Vec::new();
+    }
+    // Ensure counter-clockwise winding
+    let area2: f64 = (0..rem.len())
+        .map(|i| {
+            let a = rem[i];
+            let b = rem[(i + 1) % rem.len()];
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    if area2 < 0.0 {
+        rem.reverse();
+    }
+    let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| -> f64 {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let in_tri = |p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)| -> bool {
+        cross(a, b, p) >= -1e-9 && cross(b, c, p) >= -1e-9 && cross(c, a, p) >= -1e-9
+    };
+
+    let mut tris = Vec::new();
+    let mut guard = 0usize;
+    while rem.len() > 3 && guard < 200 {
+        guard += 1;
+        let len = rem.len();
+        let mut clipped = false;
+        for i in 0..len {
+            let a = rem[(i + len - 1) % len];
+            let b = rem[i];
+            let c = rem[(i + 1) % len];
+            if cross(a, b, c) <= 1e-9 {
+                continue;
+            }
+            let any_inside = (0..len).any(|k| {
+                k != (i + len - 1) % len
+                    && k != i
+                    && k != (i + 1) % len
+                    && in_tri(rem[k], a, b, c)
+            });
+            if !any_inside {
+                tris.push([a, b, c]);
+                rem.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if rem.len() == 3 {
+        tris.push([rem[0], rem[1], rem[2]]);
+    }
+    tris
+}
+
 /// Undo/Redo command engine mirroring FoldCraft's engine-first architecture.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -1582,6 +1684,19 @@ mod tests {
                 assert!(pt.x >= 0.0 && pt.x <= piece.width);
                 assert!(pt.y >= 0.0 && pt.y <= piece.height);
             }
+        }
+    }
+
+    #[test]
+    fn all_silhouettes_clip_and_triangulate_cleanly() {
+        for kind in SilhouetteKind::ALL {
+            let poly = kind.polygon_uv();
+            let left = clip_poly_u(&poly, 0.5, true);
+            let right = clip_poly_u(&poly, 0.5, false);
+            assert!(left.len() >= 3, "{kind:?} left half degenerate");
+            assert!(right.len() >= 3, "{kind:?} right half degenerate");
+            assert!(!triangulate_uv(&left).is_empty(), "{kind:?} left tris empty");
+            assert!(!triangulate_uv(&right).is_empty(), "{kind:?} right tris empty");
         }
     }
 }
