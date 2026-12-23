@@ -342,19 +342,39 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         4.5 * MM_TO_PT
     );
 
-    // Page 2 content stream: cut pieces
+    // Decode any embedded PNG textures from the project for PDF /XObject embedding
+    let mut pdf_images: Vec<(String, String, u32, u32, Vec<u8>)> = Vec::new();
+    for tex in &doc.textures {
+        if let Ok(png_bytes) = image_codec::base64_decode(&tex.png_base64)
+            && let Ok(img) = image_codec::decode_image_bytes(&png_bytes)
+        {
+            let key = format!("Im{}", pdf_images.len());
+            let rgb = img.to_rgb_on_white();
+            let comp = deflate::zlib_compress(&rgb);
+            pdf_images.push((tex.slot.clone(), key, img.width, img.height, comp));
+        }
+    }
+
+    // Page 2 content stream: cut pieces (with embedded textures if present)
     let packed = pack_pieces(doc, sheet_width_mm, 14.0, 10.0);
+    let max_parts_bottom = packed
+        .iter()
+        .map(|p| p.y + p.piece.height)
+        .fold(0.0_f64, f64::max);
+    let p2_height_mm = (max_parts_bottom + 26.0).max(sheet_height_mm);
+    let p2_height_pt = p2_height_mm * MM_TO_PT;
+
     let mut p2 = String::new();
     let _ = writeln!(
         p2,
         "0.1 0.1 0.1 rg BT /F1 9 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 2: Mechanismen]) Tj ET",
         12.0 * MM_TO_PT,
-        (sheet_height_mm - 7.0) * MM_TO_PT,
+        (p2_height_mm - 7.0) * MM_TO_PT,
         pdf_escape(&doc.title)
     );
     for pp in &packed {
         let px_off = pp.x;
-        let py_top = sheet_height_mm - pp.y - 6.0;
+        let py_top = p2_height_mm - pp.y - 14.0;
         let _ = writeln!(
             p2,
             "0.2 0.2 0.2 rg BT /F1 8 Tf {:.2} {:.2} Td ({} [{}]) Tj ET",
@@ -363,6 +383,20 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             pdf_escape(&pp.piece.label),
             pp.piece.id.0
         );
+        // Draw embedded texture image underneath cut & fold lines
+        if let Some(ref slot) = pp.piece.texture_slot
+            && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
+            && let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot)
+        {
+            let draw_left_pt = (px_off + tx) * MM_TO_PT;
+            let draw_bottom_pt = (py_top - ty - th) * MM_TO_PT;
+            let draw_width_pt = tw * MM_TO_PT;
+            let draw_height_pt = th * MM_TO_PT;
+            let _ = writeln!(
+                p2,
+                "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
+            );
+        }
         for seg in &pp.piece.segments {
             match seg.kind {
                 LineKind::Cut => {
@@ -418,41 +452,85 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         }
     }
 
-    build_two_page_pdf(sheet_width_pt, sheet_height_pt, &p1, &p2)
+    build_two_page_pdf(sheet_width_pt, sheet_height_pt, p2_height_pt, &p1, &p2, &pdf_images)
 }
 
 pub fn write_pdf(doc: &Document, path: &Path) -> std::io::Result<()> {
     fs::write(path, export_pdf_bytes(doc))
 }
 
-fn build_two_page_pdf(w_pt: f64, h_pt: f64, content1: &str, content2: &str) -> Vec<u8> {
+fn build_two_page_pdf(
+    w_pt: f64,
+    h1_pt: f64,
+    h2_pt: f64,
+    content1: &str,
+    content2: &str,
+    images: &[(String, String, u32, u32, Vec<u8>)],
+) -> Vec<u8> {
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = vec![0usize];
 
-    let mut push_obj = |body: &str| {
+    let push_obj = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &str| {
         offsets.push(pdf.len());
         let id = offsets.len() - 1;
-        let _ = write!(pdf, "{id} 0 obj\n{body}\nendobj\n");
+        pdf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+    let push_stream = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, hdr: &str, data: &[u8]| {
+        offsets.push(pdf.len());
+        let id = offsets.len() - 1;
+        pdf.extend_from_slice(format!("{id} 0 obj\n{hdr}\nstream\n").as_bytes());
+        pdf.extend_from_slice(data);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
     };
 
-    push_obj("<< /Type /Catalog /Pages 2 0 R >>");
-    push_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
-    push_obj(&format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
-    ));
-    push_obj(&format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>"
-    ));
-    push_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    push_obj(&format!(
-        "<< /Length {} >>\nstream\n{content1}endstream",
-        content1.len()
-    ));
-    push_obj(&format!(
-        "<< /Length {} >>\nstream\n{content2}endstream",
-        content2.len()
-    ));
+    // Image object IDs start at 8
+    let mut xobj_dict = String::new();
+    for (idx, (_, key, _, _, _)) in images.iter().enumerate() {
+        let _ = write!(xobj_dict, "/{key} {} 0 R ", 8 + idx);
+    }
+    let p2_res = if xobj_dict.is_empty() {
+        "<< /Font << /F1 5 0 R >> >>".to_string()
+    } else {
+        format!("<< /Font << /F1 5 0 R >> /XObject << {xobj_dict}>> >>")
+    };
+
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h1_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+        ),
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h2_pt:.2}] /Resources {p2_res} /Contents 7 0 R >>"
+        ),
+    );
+    push_obj(&mut pdf, &mut offsets, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_stream(
+        &mut pdf,
+        &mut offsets,
+        &format!("<< /Length {} >>", content1.len()),
+        content1.as_bytes(),
+    );
+    push_stream(
+        &mut pdf,
+        &mut offsets,
+        &format!("<< /Length {} >>", content2.len()),
+        content2.as_bytes(),
+    );
+    for (_, _, iw, ih, comp) in images {
+        let hdr = format!(
+            "<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>",
+            comp.len()
+        );
+        push_stream(&mut pdf, &mut offsets, &hdr, comp);
+    }
 
     let xref_pos = pdf.len();
     let _ = writeln!(pdf, "xref\n0 {}", offsets.len());
