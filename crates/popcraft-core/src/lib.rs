@@ -132,7 +132,16 @@ pub struct Mechanism {
     pub color: Rgb,
     /// Optional parent `ParallelBox` onto whose top deck this mechanism is glued.
     pub parent: Option<MechanismId>,
+    /// Optional embedded texture slot (e.g. `"front"`, `"back"`, `"left"`, `"right"`).
+    pub texture_slot: Option<String>,
     pub kind: MechanismKind,
+}
+
+/// Self-contained embedded PNG texture stored as Base64 inside `.popcraft` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedTexture {
+    pub slot: String,
+    pub png_base64: String,
 }
 
 /// Fold line classification following FoldCraft conventions.
@@ -186,6 +195,9 @@ pub struct Panel3D {
     pub label: String,
     pub is_base_page: bool,
     pub mechanism_id: Option<MechanismId>,
+    /// Optional embedded texture slot and matching per-vertex UVs (`0..=1`, top-down).
+    pub texture_slot: Option<String>,
+    pub uvs: Vec<Vec2>,
 }
 
 impl Mechanism {
@@ -214,6 +226,8 @@ impl Mechanism {
                     label: format!("{} L-Wand", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 // Left top deck
                 panels.push(Panel3D {
@@ -222,6 +236,8 @@ impl Mechanism {
                     label: format!("{} L-Deck", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 // Right top deck
                 panels.push(Panel3D {
@@ -230,6 +246,8 @@ impl Mechanism {
                     label: format!("{} R-Deck", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 // Right riser wall
                 panels.push(Panel3D {
@@ -238,6 +256,8 @@ impl Mechanism {
                     label: format!("{} R-Wand", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
             }
             MechanismKind::ParallelTent {
@@ -259,6 +279,8 @@ impl Mechanism {
                     label: format!("{} L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 panels.push(Panel3D {
                     vertices: vec![s0.apex, s0.right_base, s1.right_base, s1.apex],
@@ -266,6 +288,8 @@ impl Mechanism {
                     label: format!("{} R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
             }
             MechanismKind::VFold {
@@ -292,6 +316,8 @@ impl Mechanism {
                     label: format!("{} L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 panels.push(Panel3D {
                     vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
@@ -299,6 +325,8 @@ impl Mechanism {
                     label: format!("{} R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
             }
             MechanismKind::AsymmetricVFold {
@@ -329,6 +357,8 @@ impl Mechanism {
                     label: format!("{} L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 panels.push(Panel3D {
                     vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
@@ -336,6 +366,8 @@ impl Mechanism {
                     label: format!("{} R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
             }
             MechanismKind::FloatingPlane {
@@ -372,6 +404,8 @@ impl Mechanism {
                     label: format!("{} Stütze L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
                 panels.push(Panel3D {
                     vertices: vec![
@@ -384,6 +418,8 @@ impl Mechanism {
                     label: format!("{} Stütze R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
+                    texture_slot: None,
+                    uvs: Vec::new(),
                 });
 
                 // Properly clip silhouette polygon at center fold u = 0.5 and triangulate
@@ -414,6 +450,12 @@ impl Mechanism {
                         label: format!("{} L", self.name),
                         is_base_page: false,
                         mechanism_id: Some(self.id),
+                        texture_slot: self.texture_slot.clone(),
+                        uvs: vec![
+                            Vec2::new(tri[0].0, 1.0 - tri[0].1),
+                            Vec2::new(tri[1].0, 1.0 - tri[1].1),
+                            Vec2::new(tri[2].0, 1.0 - tri[2].1),
+                        ],
                     });
                 }
                 for tri in triangulate_uv(&right_uv) {
@@ -427,6 +469,12 @@ impl Mechanism {
                         label: format!("{} R", self.name),
                         is_base_page: false,
                         mechanism_id: Some(self.id),
+                        texture_slot: self.texture_slot.clone(),
+                        uvs: vec![
+                            Vec2::new(tri[0].0, 1.0 - tri[0].1),
+                            Vec2::new(tri[1].0, 1.0 - tri[1].1),
+                            Vec2::new(tri[2].0, 1.0 - tri[2].1),
+                        ],
                     });
                 }
             }
@@ -911,6 +959,8 @@ pub struct Document {
     pub title: String,
     pub card: CardSpec,
     pub mechanisms: Vec<Mechanism>,
+    /// Self-contained Base64-encoded PNG textures embedded in `.popcraft` files.
+    pub textures: Vec<EmbeddedTexture>,
     pub next_id: u32,
 }
 
@@ -920,6 +970,7 @@ impl Document {
             title: title.into(),
             card,
             mechanisms: Vec::new(),
+            textures: Vec::new(),
             next_id: 1,
         }
     }
@@ -995,9 +1046,32 @@ impl Document {
             name: name.into(),
             color,
             parent,
+            texture_slot: None,
             kind,
         });
         id
+    }
+
+    pub fn set_mechanism_texture(&mut self, id: MechanismId, slot: impl Into<String>) {
+        if let Some(m) = self.mechanisms.iter_mut().find(|m| m.id == id) {
+            m.texture_slot = Some(slot.into());
+        }
+    }
+
+    pub fn set_texture(&mut self, slot: impl Into<String>, png_base64: String) {
+        let slot_str = slot.into();
+        if let Some(existing) = self.textures.iter_mut().find(|t| t.slot == slot_str) {
+            existing.png_base64 = png_base64;
+        } else {
+            self.textures.push(EmbeddedTexture {
+                slot: slot_str,
+                png_base64,
+            });
+        }
+    }
+
+    pub fn has_texture(&self, slot: &str) -> bool {
+        self.textures.iter().any(|t| t.slot == slot)
     }
 
     pub fn remove_mechanism(&mut self, id: MechanismId) -> Option<Mechanism> {
@@ -1066,6 +1140,8 @@ impl Document {
                 label: "Linke Seite".to_string(),
                 is_base_page: true,
                 mechanism_id: None,
+                texture_slot: None,
+                uvs: Vec::new(),
             },
             Panel3D {
                 vertices: vec![
@@ -1078,6 +1154,8 @@ impl Document {
                 label: "Rechte Seite".to_string(),
                 is_base_page: true,
                 mechanism_id: None,
+                texture_slot: None,
+                uvs: Vec::new(),
             },
         ];
 
