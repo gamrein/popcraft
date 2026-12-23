@@ -585,4 +585,30 @@ mod tests {
         assert!(text.contains("/Count 2"));
         assert!(text.contains("%%EOF"));
     }
+
+    #[test]
+    fn textured_pdf_embeds_xobject_images() {
+        let mut doc = Document::new("Textured Test", popcraft_core::CardSpec::default());
+        let img = TextureImage::new(4, 4, vec![220u8; 4 * 4 * 4]).expect("valid 4x4");
+        let png = image_codec::encode_png(&img);
+        doc.set_texture("front", image_codec::base64_encode(&png));
+        let fid = doc.add_mechanism(
+            "Front",
+            popcraft_core::Rgb::new(200, 180, 150),
+            popcraft_core::MechanismKind::FloatingPlane {
+                y_origin: 40.0,
+                width: 80.0,
+                height: 60.0,
+                depth: 20.0,
+                silhouette: popcraft_core::SilhouetteKind::Rect,
+            },
+        );
+        doc.set_mechanism_texture(fid, "front");
+
+        let bytes = export_pdf_bytes(&doc);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/XObject"), "PDF must declare /XObject");
+        assert!(text.contains("/Subtype /Image"), "PDF must embed /Image");
+        assert!(text.contains("/Im0 Do"), "PDF page 2 must draw /Im0");
+    }
 }
