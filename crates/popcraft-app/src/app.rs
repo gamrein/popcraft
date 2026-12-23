@@ -6,7 +6,7 @@ use popcraft_core::{
 };
 use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
 use popcraft_math::Vec3;
-use popcraft_viewport::Camera3D;
+use popcraft_viewport::{Camera3D, panel_sort_layer};
 
 /// Root desktop application implementing `eframe::App` for PopCraft.
 pub struct PopCraftApp {
@@ -390,6 +390,7 @@ impl PopCraftApp {
         let scale = (f64::from(rect.width().min(rect.height())) / 330.0).max(0.5);
         let angle_rad = self.open_angle_deg.clamp(0.0, 180.0).to_radians();
         let panels = self.engine.doc.evaluate_scene_3d(angle_rad);
+        let view_dir = self.camera.view_dir();
 
         let mut projected: Vec<Projected> = panels
             .iter()
@@ -403,6 +404,7 @@ impl PopCraftApp {
                 }
                 let fill = shade_panel(p);
                 Projected {
+                    layer: panel_sort_layer(p, view_dir),
                     depth: sum_z / (p.vertices.len().max(1) as f64),
                     is_base: p.is_base_page,
                     fill: Color32::from_rgb(fill.r, fill.g, fill.b),
@@ -410,7 +412,7 @@ impl PopCraftApp {
                 }
             })
             .collect();
-        projected.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+        projected.sort_by(|a, b| a.layer.cmp(&b.layer).then_with(|| a.depth.total_cmp(&b.depth)));
 
         for panel in projected {
             let stroke_col = if panel.is_base {
@@ -583,6 +585,7 @@ impl PopCraftApp {
 }
 
 struct Projected {
+    layer: u8,
     depth: f64,
     is_base: bool,
     fill: Color32,

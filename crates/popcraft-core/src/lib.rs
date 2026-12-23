@@ -695,9 +695,9 @@ impl Document {
             Panel3D {
                 vertices: vec![
                     base_page_point(false, 0.0, 0.0, open_angle_rad),
-                    base_page_point(false, w, 0.0, open_angle_rad),
-                    base_page_point(false, w, h, open_angle_rad),
                     base_page_point(false, 0.0, h, open_angle_rad),
+                    base_page_point(false, w, h, open_angle_rad),
+                    base_page_point(false, w, 0.0, open_angle_rad),
                 ],
                 color: paper_color,
                 label: "Linke Seite".to_string(),
@@ -706,9 +706,9 @@ impl Document {
             Panel3D {
                 vertices: vec![
                     base_page_point(true, 0.0, 0.0, open_angle_rad),
-                    base_page_point(true, 0.0, h, open_angle_rad),
-                    base_page_point(true, w, h, open_angle_rad),
                     base_page_point(true, w, 0.0, open_angle_rad),
+                    base_page_point(true, w, h, open_angle_rad),
+                    base_page_point(true, 0.0, h, open_angle_rad),
                 ],
                 color: paper_color,
                 label: "Rechte Seite".to_string(),
