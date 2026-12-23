@@ -17,10 +17,6 @@
     <text x="138.50" y="182.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">3L</text>
     <polygon points="178.50,204.00 186.50,204.00 186.50,160.00 178.50,160.00" fill="#81b29a" fill-opacity="0.22" stroke="#81b29a" stroke-width="0.3" stroke-dasharray="2 1.5"/>
     <text x="182.50" y="182.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">3R</text>
-    <polygon points="136.50,172.00 144.50,172.00 144.50,122.00 136.50,122.00" fill="#f2cc8f" fill-opacity="0.22" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
-    <text x="140.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">4L</text>
-    <polygon points="176.50,172.00 184.50,172.00 184.50,122.00 176.50,122.00" fill="#f2cc8f" fill-opacity="0.22" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.5"/>
-    <text x="180.50" y="147.00" font-family="sans-serif" font-size="3.2" fill="#222" text-anchor="middle" dominant-baseline="middle">4R</text>
   </g>
   <g id="cut-lines">
     <line x1="12.00" y1="234.00" x2="196.00" y2="234.00" stroke="#111" stroke-width="0.35"/>
@@ -66,6 +62,10 @@
     <text x="12.00" y="232.50" font-family="sans-serif" font-size="3.0" fill="#333">Bühne (Box) (#1)</text>
     <text x="16.00" y="274.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">1L</text>
     <text x="192.00" y="274.00" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">1R</text>
+    <polygon points="80.00,249.00 88.00,249.00 88.00,299.00 80.00,299.00" fill="#f2cc8f" fill-opacity="0.24" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.2"/>
+    <text x="84.00" y="274.00" font-family="sans-serif" font-size="2.6" fill="#222" text-anchor="middle" dominant-baseline="middle">4L</text>
+    <polygon points="120.00,249.00 128.00,249.00 128.00,299.00 120.00,299.00" fill="#f2cc8f" fill-opacity="0.24" stroke="#f2cc8f" stroke-width="0.3" stroke-dasharray="2 1.2"/>
+    <text x="124.00" y="274.00" font-family="sans-serif" font-size="2.6" fill="#222" text-anchor="middle" dominant-baseline="middle">4R</text>
     <text x="206.00" y="232.50" font-family="sans-serif" font-size="3.0" fill="#333">Giebel (V-Fold) (#2)</text>
     <text x="232.71" y="252.76" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">2L</text>
     <text x="277.66" y="252.76" font-family="sans-serif" font-size="2.8" fill="#444" text-anchor="middle" dominant-baseline="middle">2R</text>

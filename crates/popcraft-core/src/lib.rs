@@ -141,9 +141,11 @@ pub struct CutPiece2D {
     pub segments: Vec<Segment2D>,
     /// Text labels for glue tabs (`(position, text)`).
     pub annotations: Vec<(Vec2, String)>,
+    /// Glue-target footprints of child mechanisms mounted onto this cut piece's top deck.
+    pub embedded_targets: Vec<GlueTarget2D>,
 }
 
-/// A glue-target strip printed/marked directly on the base card spread.
+/// A glue-target strip printed/marked directly on the base card spread or a parent deck.
 /// Spread coordinates: X in `[-page_width, +page_width]` (0 = spine), Y in `[0, page_height]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlueTarget2D {
@@ -160,6 +162,7 @@ pub struct Panel3D {
     pub color: Rgb,
     pub label: String,
     pub is_base_page: bool,
+    pub mechanism_id: Option<MechanismId>,
 }
 
 impl Mechanism {
@@ -187,6 +190,7 @@ impl Mechanism {
                     color: wall_col,
                     label: format!("{} L-Wand", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
                 // Left top deck
                 panels.push(Panel3D {
@@ -194,6 +198,7 @@ impl Mechanism {
                     color: deck_col,
                     label: format!("{} L-Deck", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
                 // Right top deck
                 panels.push(Panel3D {
@@ -201,6 +206,7 @@ impl Mechanism {
                     color: deck_col,
                     label: format!("{} R-Deck", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
                 // Right riser wall
                 panels.push(Panel3D {
@@ -208,6 +214,7 @@ impl Mechanism {
                     color: wall_col,
                     label: format!("{} R-Wand", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
             }
             MechanismKind::ParallelTent {
@@ -228,12 +235,14 @@ impl Mechanism {
                     color: self.color,
                     label: format!("{} L", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
                 panels.push(Panel3D {
                     vertices: vec![s0.apex, s0.right_base, s1.right_base, s1.apex],
                     color: shade,
                     label: format!("{} R", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
             }
             MechanismKind::VFold {
@@ -259,12 +268,14 @@ impl Mechanism {
                     color: self.color,
                     label: format!("{} L", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
                 panels.push(Panel3D {
                     vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
                     color: shade,
                     label: format!("{} R", self.name),
                     is_base_page: false,
+                    mechanism_id: Some(self.id),
                 });
             }
         }
@@ -316,6 +327,7 @@ impl Mechanism {
                     height: h,
                     segments,
                     annotations,
+                    embedded_targets: Vec::new(),
                 }
             }
             MechanismKind::ParallelTent {
@@ -350,6 +362,7 @@ impl Mechanism {
                     height: h,
                     segments,
                     annotations,
+                    embedded_targets: Vec::new(),
                 }
             }
             MechanismKind::VFold {
@@ -415,6 +428,7 @@ impl Mechanism {
                     height: max_y - min_y,
                     segments,
                     annotations,
+                    embedded_targets: Vec::new(),
                 }
             }
         }
@@ -702,6 +716,7 @@ impl Document {
                 color: paper_color,
                 label: "Linke Seite".to_string(),
                 is_base_page: true,
+                mechanism_id: None,
             },
             Panel3D {
                 vertices: vec![
@@ -713,6 +728,7 @@ impl Document {
                 color: paper_color,
                 label: "Rechte Seite".to_string(),
                 is_base_page: true,
+                mechanism_id: None,
             },
         ];
 
@@ -720,6 +736,35 @@ impl Document {
             panels.extend(self.evaluate_mechanism_3d(m, open_angle_rad));
         }
         panels
+    }
+
+    /// Generates the flat 2D cut-and-fold pattern piece for `m`, embedding glue-target
+    /// footprints of any child mechanisms mounted directly onto `m`'s top deck.
+    pub fn cut_piece_2d_with_targets(&self, m: &Mechanism) -> CutPiece2D {
+        let tab_w = self.card.glue_tab_width_mm;
+        let mut piece = m.cut_piece_2d(tab_w);
+        if let MechanismKind::ParallelBox {
+            y_min,
+            depth,
+            height,
+            ..
+        } = m.kind
+        {
+            // Center fold line M_top on the ParallelBox cut piece sits at x = tab_w + height + depth
+            let center_x = tab_w + height + depth;
+            for child in &self.mechanisms {
+                if child.parent == Some(m.id) {
+                    for mut gt in child.glue_targets_on_spread(tab_w) {
+                        for pt in &mut gt.quad {
+                            pt.x += center_x;
+                            pt.y -= y_min;
+                        }
+                        piece.embedded_targets.push(gt);
+                    }
+                }
+            }
+        }
+        piece
     }
 
     /// Sweeps opening angles from 10° to 180° (in 10° steps) and detects pairs of mechanisms
@@ -1101,5 +1146,23 @@ mod tests {
         );
         let hits = doc.check_collisions();
         assert!(!hits.is_empty(), "overlapping boxes should collide");
+    }
+
+    #[test]
+    fn embedded_child_targets_sit_on_parent_deck() {
+        let doc = Document::sample_stage_card();
+        let stage = &doc.mechanisms[0];
+        let piece = doc.cut_piece_2d_with_targets(stage);
+        assert_eq!(
+            piece.embedded_targets.len(),
+            2,
+            "nested roof tent should place left and right glue targets on stage cut piece"
+        );
+        for gt in &piece.embedded_targets {
+            for pt in &gt.quad {
+                assert!(pt.x >= 0.0 && pt.x <= piece.width);
+                assert!(pt.y >= 0.0 && pt.y <= piece.height);
+            }
+        }
     }
 }

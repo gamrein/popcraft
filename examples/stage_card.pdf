@@ -15,7 +15,7 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
 endobj
 6 0 obj
-<< /Length 1685 >>
+<< /Length 1365 >>
 stream
 0.98 0.97 0.94 rg
 34.02 34.02 841.89 595.28 re f
@@ -41,12 +41,6 @@ stream
 0.506 0.698 0.604 RG 0.6 w [3 2] 0 d
 505.98 85.04 m 528.66 85.04 l 528.66 209.76 l 505.98 209.76 l h S
 0.1 0.1 0.1 rg BT /F1 7 Tf 513.32 144.90 Td (3R) Tj ET
-0.949 0.800 0.561 RG 0.6 w [3 2] 0 d
-386.93 175.75 m 409.61 175.75 l 409.61 317.48 l 386.93 317.48 l h S
-0.1 0.1 0.1 rg BT /F1 7 Tf 394.27 244.11 Td (4L) Tj ET
-0.949 0.800 0.561 RG 0.6 w [3 2] 0 d
-500.31 175.75 m 522.99 175.75 l 522.99 317.48 l 500.31 317.48 l h S
-0.1 0.1 0.1 rg BT /F1 7 Tf 507.65 244.11 Td (4R) Tj ET
 0.1 0.1 0.1 rg BT /F1 9 Tf 34.02 643.46 Td (PopCraft - Bühnen-Beispielkarte \(180°\) [Seite 1: Grundkarte]) Tj ET
 0.1 0.1 0.1 RG 1.0 w [] 0 d
 34.02 17.01 m 175.75 17.01 l S
@@ -54,7 +48,7 @@ BT /F1 7 Tf 181.42 12.76 Td (50 mm Kontrollmass) Tj ET
 endstream
 endobj
 7 0 obj
-<< /Length 3205 >>
+<< /Length 3535 >>
 stream
 0.1 0.1 0.1 rg BT /F1 9 Tf 34.02 643.46 Td (PopCraft - Bühnen-Beispielkarte \(180°\) [Seite 2: Mechanismen]) Tj ET
 0.2 0.2 0.2 rg BT /F1 8 Tf 39.69 612.28 Td (Bühne \(Box\) [1]) Tj ET
@@ -78,6 +72,12 @@ stream
 538.58 606.61 m 538.58 379.84 l S
 0.25 0.25 0.25 rg BT /F1 7 Tf 47.02 490.73 Td (1L) Tj ET
 0.25 0.25 0.25 rg BT /F1 7 Tf 545.92 490.73 Td (1R) Tj ET
+0.949 0.800 0.561 RG 0.6 w [3 2] 0 d
+232.44 564.09 m 255.12 564.09 l 255.12 422.36 l 232.44 422.36 l h S
+0.15 0.15 0.15 rg BT /F1 6.5 Tf 239.78 491.23 Td (4L) Tj ET
+0.949 0.800 0.561 RG 0.6 w [3 2] 0 d
+345.83 564.09 m 368.50 564.09 l 368.50 422.36 l 345.83 422.36 l h S
+0.15 0.15 0.15 rg BT /F1 6.5 Tf 353.17 491.23 Td (4R) Tj ET
 0.2 0.2 0.2 rg BT /F1 8 Tf 589.61 612.28 Td (Giebel \(V-Fold\) [2]) Tj ET
 0.08 0.08 0.08 RG 0.8 w [] 0 d
 741.05 587.38 m 601.62 500.26 l S
@@ -148,9 +148,9 @@ xref
 0000000253 00000 n 
 0000000385 00000 n 
 0000000455 00000 n 
-0000002191 00000 n 
+0000001871 00000 n 
 trailer
 << /Size 8 /Root 1 0 R >>
 startxref
-5447
+5457
 %%EOF

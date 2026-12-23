@@ -25,7 +25,7 @@ pub fn pack_pieces(doc: &Document, sheet_w: f64, margin: f64, gap: f64) -> Vec<P
     let mut row_h = 0.0_f64;
 
     for m in &doc.mechanisms {
-        let piece = m.cut_piece_2d(doc.card.glue_tab_width_mm);
+        let piece = doc.cut_piece_2d_with_targets(m);
         if cursor_x + piece.width > sheet_w - margin && cursor_x > margin {
             cursor_x = margin;
             cursor_y += row_h + gap;
@@ -89,6 +89,9 @@ pub fn export_svg_string(doc: &Document) -> String {
     // Layer: glue-targets on base card
     let _ = writeln!(s, r#"  <g id="glue-targets">"#);
     for m in &doc.mechanisms {
+        if m.parent.is_some() {
+            continue;
+        }
         for gt in m.glue_targets_on_spread(tab_w) {
             let pts: Vec<String> = gt
                 .quad
@@ -170,6 +173,27 @@ pub fn export_svg_string(doc: &Document) -> String {
                 ox + pos.x,
                 oy + pos.y,
                 xml_escape(text)
+            );
+        }
+        for gt in &pp.piece.embedded_targets {
+            let pts: Vec<String> = gt
+                .quad
+                .iter()
+                .map(|p| format!("{:.2},{:.2}", ox + p.x, oy + p.y))
+                .collect();
+            let _ = writeln!(
+                ann_lines,
+                r#"    <polygon points="{}" fill="{}" fill-opacity="0.24" stroke="{}" stroke-width="0.3" stroke-dasharray="2 1.2"/>"#,
+                pts.join(" "),
+                gt.color.to_hex(),
+                gt.color.to_hex()
+            );
+            let cx = gt.quad.iter().map(|p| ox + p.x).sum::<f64>() * 0.25;
+            let cy = gt.quad.iter().map(|p| oy + p.y).sum::<f64>() * 0.25;
+            let _ = writeln!(
+                ann_lines,
+                r##"    <text x="{cx:.2}" y="{cy:.2}" font-family="sans-serif" font-size="2.6" fill="#222" text-anchor="middle" dominant-baseline="middle">{}</text>"##,
+                xml_escape(&gt.label)
             );
         }
     }
@@ -254,8 +278,11 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         spine_x * MM_TO_PT,
         (oy + spread_h) * MM_TO_PT
     );
-    // Glue targets
+    // Glue targets (root mechanisms only; nested children print on their parent deck)
     for m in &doc.mechanisms {
+        if m.parent.is_some() {
+            continue;
+        }
         let (r, g, b) = m.color.to_pdf_rgb();
         for gt in m.glue_targets_on_spread(tab_w) {
             let _ = writeln!(p1, "{r:.3} {g:.3} {b:.3} RG 0.6 w [3 2] 0 d");
@@ -353,6 +380,29 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 tx - 4.0,
                 ty - 2.5,
                 pdf_escape(text)
+            );
+        }
+        for gt in &pp.piece.embedded_targets {
+            let (r, g, b) = gt.color.to_pdf_rgb();
+            let _ = writeln!(p2, "{r:.3} {g:.3} {b:.3} RG 0.6 w [3 2] 0 d");
+            for (i, pt) in gt.quad.iter().enumerate() {
+                let px = (px_off + pt.x) * MM_TO_PT;
+                let py = (py_top - pt.y) * MM_TO_PT;
+                if i == 0 {
+                    let _ = write!(p2, "{px:.2} {py:.2} m ");
+                } else {
+                    let _ = write!(p2, "{px:.2} {py:.2} l ");
+                }
+            }
+            let _ = writeln!(p2, "h S");
+            let cx = gt.quad.iter().map(|p| px_off + p.x).sum::<f64>() * 0.25 * MM_TO_PT;
+            let cy = gt.quad.iter().map(|p| py_top - p.y).sum::<f64>() * 0.25 * MM_TO_PT;
+            let _ = writeln!(
+                p2,
+                "0.15 0.15 0.15 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+                cx - 4.0,
+                cy - 2.0,
+                pdf_escape(&gt.label)
             );
         }
     }

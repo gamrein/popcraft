@@ -2,11 +2,11 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2 as EguiVec2,
 };
 use popcraft_core::{
-    Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Panel3D, Rgb, Severity,
+    Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Rgb, Severity,
 };
 use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
 use popcraft_math::Vec3;
-use popcraft_viewport::{Camera3D, panel_sort_layer};
+use popcraft_viewport::{Camera3D, build_sorted_render_polys};
 
 /// Root desktop application implementing `eframe::App` for PopCraft.
 pub struct PopCraftApp {
@@ -388,43 +388,40 @@ impl PopCraftApp {
         let cx = f64::from(rect.center().x);
         let cy = f64::from(rect.center().y) + 12.0;
         let scale = (f64::from(rect.width().min(rect.height())) / 330.0).max(0.5);
-        let angle_rad = self.open_angle_deg.clamp(0.0, 180.0).to_radians();
-        let panels = self.engine.doc.evaluate_scene_3d(angle_rad);
-        let view_dir = self.camera.view_dir();
+        let polys = build_sorted_render_polys(
+            &self.engine.doc,
+            self.open_angle_deg,
+            self.camera,
+            cx,
+            cy,
+            scale,
+            4,
+        );
 
-        let mut projected: Vec<Projected> = panels
-            .iter()
-            .map(|p| {
-                let mut sum_z = 0.0;
-                let mut pts = Vec::with_capacity(p.vertices.len());
-                for &v in &p.vertices {
-                    let (px, py, pz) = self.camera.project(v, cx, cy, scale);
-                    pts.push(Pos2::new(px as f32, py as f32));
-                    sum_z += pz;
-                }
-                let fill = shade_panel(p);
-                Projected {
-                    layer: panel_sort_layer(p, view_dir),
-                    depth: sum_z / (p.vertices.len().max(1) as f64),
-                    is_base: p.is_base_page,
-                    fill: Color32::from_rgb(fill.r, fill.g, fill.b),
-                    pts,
-                }
-            })
-            .collect();
-        projected.sort_by(|a, b| a.layer.cmp(&b.layer).then_with(|| a.depth.total_cmp(&b.depth)));
+        for poly in polys {
+            let fill = Color32::from_rgb(poly.fill.r, poly.fill.g, poly.fill.b);
+            let pts: Vec<Pos2> = poly
+                .points
+                .into_iter()
+                .map(|(px, py)| Pos2::new(px as f32, py as f32))
+                .collect();
+            // Thin matching hairline avoids anti-aliasing seams between subdivided fill tiles
+            painter.add(Shape::convex_polygon(pts, fill, Stroke::new(0.6, fill)));
 
-        for panel in projected {
-            let stroke_col = if panel.is_base {
-                Color32::from_rgb(148, 163, 184)
+            let is_selected = self.selected.is_some() && poly.mechanism_id == self.selected;
+            let (stroke_w, stroke_col) = if is_selected {
+                (2.2, Color32::from_rgb(251, 191, 36))
+            } else if poly.is_base {
+                (1.0, Color32::from_rgb(148, 163, 184))
             } else {
-                Color32::from_rgb(17, 24, 39)
+                (1.2, Color32::from_rgb(17, 24, 39))
             };
-            painter.add(Shape::convex_polygon(
-                panel.pts,
-                panel.fill,
-                Stroke::new(if panel.is_base { 1.0 } else { 1.2 }, stroke_col),
-            ));
+            for ((x1, y1), (x2, y2)) in poly.border_edges {
+                painter.line_segment(
+                    [Pos2::new(x1 as f32, y1 as f32), Pos2::new(x2 as f32, y2 as f32)],
+                    Stroke::new(stroke_w, stroke_col),
+                );
+            }
         }
 
         // Draw spine axis line
@@ -455,7 +452,7 @@ impl PopCraftApp {
     }
 
     fn draw_2d_viewport(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let resp = ui.allocate_rect(rect, Sense::drag());
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         if resp.dragged() {
             self.sheet_pan += resp.drag_delta();
         }
@@ -466,6 +463,11 @@ impl PopCraftApp {
                 self.sheet_zoom = (self.sheet_zoom * factor).clamp(0.35, 5.0);
             }
         }
+        let clicked_pos = if resp.clicked() {
+            resp.interact_pointer_pos()
+        } else {
+            None
+        };
 
         let painter = ui.painter_at(rect);
         let bg = if self.dark_mode {
@@ -504,17 +506,38 @@ impl PopCraftApp {
             Stroke::new(1.2, Color32::from_rgb(37, 99, 235)),
         );
 
-        // Glue targets on base card
+        let mut hit_selected: Option<MechanismId> = None;
+
+        // Glue targets on base card (root mechanisms only; nested children show on parent deck)
         let tab_w = self.engine.doc.card.glue_tab_width_mm;
         for m in &self.engine.doc.mechanisms {
+            if m.parent.is_some() {
+                continue;
+            }
+            let is_sel = self.selected == Some(m.id);
             for gt in m.glue_targets_on_spread(tab_w) {
                 let pts: Vec<Pos2> = gt
                     .quad
                     .iter()
                     .map(|p| to_screen(half_w + p.x, spread_h - p.y))
                     .collect();
-                let fill = Color32::from_rgba_unmultiplied(gt.color.r, gt.color.g, gt.color.b, 55);
-                let stroke = Stroke::new(1.0, Color32::from_rgb(gt.color.r, gt.color.g, gt.color.b));
+                if let Some(cp) = clicked_pos
+                    && let Some(bbox) = poly_bbox(&pts)
+                    && bbox.contains(cp)
+                {
+                    hit_selected = Some(m.id);
+                }
+                let fill = Color32::from_rgba_unmultiplied(
+                    gt.color.r,
+                    gt.color.g,
+                    gt.color.b,
+                    if is_sel { 95 } else { 55 },
+                );
+                let stroke = if is_sel {
+                    Stroke::new(2.0, Color32::from_rgb(251, 191, 36))
+                } else {
+                    Stroke::new(1.0, Color32::from_rgb(gt.color.r, gt.color.g, gt.color.b))
+                };
                 painter.add(Shape::convex_polygon(pts.clone(), fill, stroke));
                 let cx = pts.iter().map(|p| p.x).sum::<f32>() * 0.25;
                 let cy = pts.iter().map(|p| p.y).sum::<f32>() * 0.25;
@@ -528,18 +551,38 @@ impl PopCraftApp {
             }
         }
 
-        // Packed cut pieces below the card
+        // Packed cut pieces below the card (including embedded child glue targets)
         let parts_top_mm = spread_h + 14.0;
         let packed = pack_pieces(&self.engine.doc, spread_w + 20.0, 0.0, 10.0);
         for pp in &packed {
             let ox = pp.x;
             let oy = parts_top_mm + pp.y;
+            let piece_rect = Rect::from_min_max(
+                to_screen(ox, oy),
+                to_screen(ox + pp.piece.width, oy + pp.piece.height),
+            );
+            if let Some(cp) = clicked_pos
+                && piece_rect.contains(cp)
+            {
+                hit_selected = Some(pp.piece.id);
+            }
+            let is_sel = self.selected == Some(pp.piece.id);
+            if is_sel {
+                painter.rect_stroke(
+                    piece_rect.expand(3.0),
+                    2.0,
+                    Stroke::new(1.6, Color32::from_rgb(251, 191, 36)),
+                    StrokeKind::Outside,
+                );
+            }
             painter.text(
                 to_screen(ox, oy - 3.0),
                 Align2::LEFT_BOTTOM,
                 format!("{} (#{})", pp.piece.label, pp.piece.id.0),
                 FontId::proportional(10.0),
-                if self.dark_mode {
+                if is_sel {
+                    Color32::from_rgb(251, 191, 36)
+                } else if self.dark_mode {
                     Color32::from_rgb(203, 213, 225)
                 } else {
                     Color32::from_rgb(30, 41, 59)
@@ -567,6 +610,46 @@ impl PopCraftApp {
                     stroke,
                 );
             }
+            for gt in &pp.piece.embedded_targets {
+                let pts: Vec<Pos2> = gt
+                    .quad
+                    .iter()
+                    .map(|p| to_screen(ox + p.x, oy + p.y))
+                    .collect();
+                if let Some(cp) = clicked_pos
+                    && let Some(bbox) = poly_bbox(&pts)
+                    && bbox.contains(cp)
+                {
+                    hit_selected = Some(gt.id);
+                }
+                let child_sel = self.selected == Some(gt.id);
+                let fill = Color32::from_rgba_unmultiplied(
+                    gt.color.r,
+                    gt.color.g,
+                    gt.color.b,
+                    if child_sel { 110 } else { 65 },
+                );
+                let stroke = if child_sel {
+                    Stroke::new(2.0, Color32::from_rgb(251, 191, 36))
+                } else {
+                    Stroke::new(1.0, Color32::from_rgb(gt.color.r, gt.color.g, gt.color.b))
+                };
+                painter.add(Shape::convex_polygon(pts.clone(), fill, stroke));
+                let cx = pts.iter().map(|p| p.x).sum::<f32>() * 0.25;
+                let cy = pts.iter().map(|p| p.y).sum::<f32>() * 0.25;
+                painter.text(
+                    Pos2::new(cx, cy),
+                    Align2::CENTER_CENTER,
+                    &gt.label,
+                    FontId::proportional(9.5),
+                    Color32::from_rgb(20, 20, 20),
+                );
+            }
+        }
+
+        if let Some(id) = hit_selected {
+            self.selected = Some(id);
+            self.status_msg = format!("Ausgewählt: #{id_num}", id_num = id.0);
         }
 
         let text_col = if self.dark_mode {
@@ -577,36 +660,20 @@ impl PopCraftApp {
         painter.text(
             rect.min + egui::vec2(12.0, 10.0),
             Align2::LEFT_TOP,
-            "2D-Schnittbogen (Grundkarte + Klebeflächen + Teile)",
+            "2D-Schnittbogen (Klicken wählt Mechanismus)",
             FontId::proportional(14.0),
             text_col,
         );
     }
 }
 
-struct Projected {
-    layer: u8,
-    depth: f64,
-    is_base: bool,
-    fill: Color32,
-    pts: Vec<Pos2>,
-}
-
-fn shade_panel(p: &Panel3D) -> Rgb {
-    let normal = if p.vertices.len() < 3 {
-        Vec3::Z
-    } else {
-        (p.vertices[1] - p.vertices[0])
-            .cross(p.vertices[2] - p.vertices[0])
-            .normalized()
-    };
-    let light = Vec3::new(0.45, 0.55, 0.70).normalized();
-    let factor = 0.58 + 0.42 * normal.dot(light).abs();
-    Rgb::new(
-        (f64::from(p.color.r) * factor).clamp(0.0, 255.0) as u8,
-        (f64::from(p.color.g) * factor).clamp(0.0, 255.0) as u8,
-        (f64::from(p.color.b) * factor).clamp(0.0, 255.0) as u8,
-    )
+fn poly_bbox(pts: &[Pos2]) -> Option<Rect> {
+    let first = *pts.first()?;
+    let mut r = Rect::from_min_max(first, first);
+    for &p in &pts[1..] {
+        r.extend_with(p);
+    }
+    Some(r)
 }
 
 impl eframe::App for PopCraftApp {
