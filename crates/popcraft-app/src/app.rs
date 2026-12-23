@@ -1,10 +1,14 @@
+use std::collections::HashMap;
+
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2 as EguiVec2,
+    self, Align2, Color32, ColorImage, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2 as EguiVec2, epaint::Vertex,
 };
 use popcraft_core::{
     Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Rgb, Severity,
     SilhouetteKind,
 };
+use popcraft_io::image_codec::{base64_decode, decode_image_bytes};
 use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
 use popcraft_math::Vec3;
 use popcraft_viewport::{Camera3D, build_sorted_render_polys};
@@ -22,6 +26,8 @@ pub struct PopCraftApp {
     dark_mode: bool,
     status_msg: String,
     color_cursor: usize,
+    gpu_textures: HashMap<String, TextureHandle>,
+    textures_dirty: bool,
 }
 
 const PALETTE: [Rgb; 6] = [
@@ -50,7 +56,33 @@ impl PopCraftApp {
             status_msg: "Bereit — Ziehen im 3D dreht die Ansicht, Slider steuert den Aufklappwinkel."
                 .to_string(),
             color_cursor: 3,
+            gpu_textures: HashMap::new(),
+            textures_dirty: false,
         }
+    }
+
+    fn sync_gpu_textures(&mut self, ctx: &egui::Context) {
+        if !self.textures_dirty {
+            return;
+        }
+        self.gpu_textures.clear();
+        for tex in &self.engine.doc.textures {
+            if let Ok(png_bytes) = base64_decode(&tex.png_base64)
+                && let Ok(img) = decode_image_bytes(&png_bytes)
+            {
+                let color_img = ColorImage::from_rgba_unmultiplied(
+                    [img.width as usize, img.height as usize],
+                    &img.rgba,
+                );
+                let handle = ctx.load_texture(
+                    format!("popcraft_tex_{}", tex.slot),
+                    color_img,
+                    TextureOptions::LINEAR,
+                );
+                self.gpu_textures.insert(tex.slot.clone(), handle);
+            }
+        }
+        self.textures_dirty = false;
     }
 
     fn next_color(&mut self) -> Rgb {
@@ -107,6 +139,7 @@ impl PopCraftApp {
                 Ok(doc) => {
                     self.selected = doc.mechanisms.first().map(|m| m.id);
                     self.engine = CommandEngine::new(doc);
+                    self.textures_dirty = true;
                     self.status_msg = format!("Projekt geladen: {}", path.display());
                 }
                 Err(err) => self.status_msg = format!("Ladefehler: {err}"),
@@ -467,14 +500,34 @@ impl PopCraftApp {
         );
 
         for poly in polys {
-            let fill = Color32::from_rgb(poly.fill.r, poly.fill.g, poly.fill.b);
             let pts: Vec<Pos2> = poly
                 .points
                 .into_iter()
                 .map(|(px, py)| Pos2::new(px as f32, py as f32))
                 .collect();
-            // Zero-width/minimal matching stroke avoids visible grid lines inside flat solid faces
-            painter.add(Shape::convex_polygon(pts, fill, Stroke::new(0.25, fill)));
+
+            if let Some(ref slot) = poly.texture_slot
+                && let Some(tex) = self.gpu_textures.get(slot)
+                && poly.uvs.len() == pts.len()
+                && pts.len() >= 3
+            {
+                let mut mesh = Mesh::with_texture(tex.id());
+                for (pos, (u, v)) in pts.iter().zip(poly.uvs.iter()) {
+                    mesh.vertices.push(Vertex {
+                        pos: *pos,
+                        uv: Pos2::new(*u, *v),
+                        color: Color32::WHITE,
+                    });
+                }
+                for i in 1..(pts.len() - 1) {
+                    mesh.indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
+                }
+                painter.add(Shape::mesh(mesh));
+            } else {
+                let fill = Color32::from_rgb(poly.fill.r, poly.fill.g, poly.fill.b);
+                // Zero-width/minimal matching stroke avoids visible grid lines inside flat solid faces
+                painter.add(Shape::convex_polygon(pts, fill, Stroke::new(0.25, fill)));
+            }
 
             let is_selected = self.selected.is_some() && poly.mechanism_id == self.selected;
             let (stroke_w, stroke_col) = if is_selected {
@@ -760,6 +813,8 @@ impl eframe::App for PopCraftApp {
             }
             ctx.request_repaint();
         }
+
+        self.sync_gpu_textures(&ctx);
 
         egui::Panel::top("top_bar").show(ui, |ui| {
             self.draw_top_bar(ui, &ctx);
