@@ -4,7 +4,7 @@ use eframe::egui::{
 use popcraft_core::{
     Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Panel3D, Rgb, Severity,
 };
-use popcraft_io::{pack_pieces, write_pdf, write_svg};
+use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
 use popcraft_math::Vec3;
 use popcraft_viewport::Camera3D;
 
@@ -623,11 +623,11 @@ impl eframe::App for PopCraftApp {
             ctx.request_repaint();
         }
 
-        egui::Panel::top("top_bar").show_inside(ui, |ui| {
+        egui::Panel::top("top_bar").show(ui, |ui| {
             self.draw_top_bar(ui, &ctx);
         });
 
-        egui::Panel::bottom("status_bar").show_inside(ui, |ui| {
+        egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status_msg);
             });
@@ -636,11 +636,11 @@ impl eframe::App for PopCraftApp {
         egui::Panel::right("inspector")
             .default_size(300.0)
             .resizable(true)
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 self.draw_inspector(ui);
             });
 
-        egui::CentralPanel::default().show_inside(ui, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_rect_before_wrap();
             let half_w = avail.width() * 0.5;
             let left_rect = Rect::from_min_max(avail.min, Pos2::new(avail.min.x + half_w - 2.0, avail.max.y));
