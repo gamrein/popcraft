@@ -23,6 +23,9 @@ use crate::texture::TextureImage;
 pub enum AutoPopupMode {
     /// Automatic depth-slicing into `layers` (`2..=5`) parallel die-cut layers.
     DepthSlices { layers: usize },
+    /// Interlocking cross/layered model: `layers` (`2..=5`) transverse depth slices
+    /// framed by longitudinal left & right `SideWall` profiles for full 360° volume.
+    CrossSlices { layers: usize },
     /// 3D flat-folding GableHouse with automatic wall/roof proportion analysis.
     GableHouse,
     /// Heuristic auto-selection between `GableHouse` and `DepthSlices`.
@@ -104,7 +107,10 @@ pub fn generate_popup_from_model(
     match resolved_mode {
         AutoPopupMode::GableHouse => generate_gable_house_popup(&model, opts),
         AutoPopupMode::DepthSlices { layers } => {
-            generate_depth_slices_popup(&model, opts, layers.clamp(2, 5))
+            generate_depth_slices_popup_inner(&model, opts, layers.clamp(2, 5), false)
+        }
+        AutoPopupMode::CrossSlices { layers } => {
+            generate_depth_slices_popup_inner(&model, opts, layers.clamp(2, 5), true)
         }
         AutoPopupMode::Auto => unreachable!(),
     }
@@ -155,10 +161,11 @@ fn horizontal_width_profile(model: &TexturedModel, bins: usize) -> Vec<f64> {
         .collect()
 }
 
-fn generate_depth_slices_popup(
+fn generate_depth_slices_popup_inner(
     model: &TexturedModel,
     opts: &AutoPopupOptions,
     layers: usize,
+    with_side_walls: bool,
 ) -> AutoPopupResult {
     let card = &opts.card;
     let mut doc = Document::new(&opts.title, card.clone());
@@ -179,9 +186,19 @@ fn generate_depth_slices_popup(
 
     // Uniform 3D scaling across ALL three axes (X = width, Y = height, Z = spine depth)
     // so long models (e.g. cars, trains, ships) never have their depth squished.
-    // Flat-fold bound requires: y_front + y_span + plane_h <= card.page_height_mm
+    // Flat-fold bounds:
+    //   1) Spine:    y_front + y_span + plane_h <= card.page_height_mm
+    //   2) SideWall: plane_w * 0.5 + plane_h <= card.page_width_mm - 6 (when enabled)
     let plane_w_from_spine = max_spine / (depth_ratio + 1.0 / exact_aspect);
-    let plane_w = max_w.min(plane_w_from_spine).max(24.0);
+    let plane_w_from_side = if with_side_walls {
+        (card.page_width_mm - 6.0) / (0.5 + 1.0 / exact_aspect)
+    } else {
+        f64::INFINITY
+    };
+    let plane_w = max_w
+        .min(plane_w_from_spine)
+        .min(plane_w_from_side)
+        .max(24.0);
     let plane_h = plane_w / exact_aspect;
     let y_span = (plane_w * depth_ratio).min((max_spine - plane_h).max(12.0));
 
@@ -189,6 +206,8 @@ fn generate_depth_slices_popup(
     let overlap = 0.04_f64;
 
     let mut created_layers = 0usize;
+    let mut actual_y_min = f64::INFINITY;
+    let mut actual_y_max = f64::NEG_INFINITY;
     let palette = [
         Rgb::new(196, 112, 92),
         Rgb::new(124, 162, 198),
@@ -236,7 +255,11 @@ fn generate_depth_slices_popup(
             1.0 - (i as f64) / ((layers - 1) as f64)
         };
         let y_origin = y_front + t * y_span;
-        let depth = 12.0 + (1.0 - t) * (max_depth - 12.0);
+        actual_y_min = actual_y_min.min(y_origin);
+        actual_y_max = actual_y_max.max(y_origin);
+        let depth = (12.0 + (1.0 - t) * (max_depth - 12.0))
+            .min(card.page_width_mm - plane_w * 0.5 - 4.0)
+            .max(8.0);
 
         let layer_name = match (i, layers) {
             (0, _) => format!("Ebene {} (Hinten)", created_layers + 1),
@@ -258,21 +281,82 @@ fn generate_depth_slices_popup(
         created_layers += 1;
     }
 
+    let side_y_min = if actual_y_min.is_finite() {
+        actual_y_min
+    } else {
+        y_front
+    };
+    let side_y_max = if actual_y_max.is_finite() && actual_y_max > side_y_min + 1.0 {
+        actual_y_max
+    } else {
+        y_front + y_span
+    };
+
+    if with_side_walls && side_y_max > side_y_min + 1.0 {
+        let side_len = side_y_max - side_y_min;
+        let tex_side_w = (f64::from(tex_h) * (side_len / plane_h.max(1e-6)))
+            .round()
+            .clamp(96.0, 512.0) as u32;
+        let half_w = plane_w * 0.5;
+        for (is_right, view, slot, label, col) in [
+            (
+                false,
+                OrthoView::LeftNegX,
+                "side_left",
+                "Seitenprofil Links",
+                Rgb::new(112, 134, 168),
+            ),
+            (
+                true,
+                OrthoView::RightPosX,
+                "side_right",
+                "Seitenprofil Rechts",
+                Rgb::new(104, 126, 158),
+            ),
+        ] {
+            let side_img = render_ortho_view(model, view, tex_side_w, tex_h, 0.03, 0);
+            let contour = extract_alpha_contour(&side_img, 24, opts.contour_epsilon_px);
+            doc.set_texture(slot, encode_b64(&side_img));
+            if contour.len() >= 4 {
+                doc.set_contour(slot, contour);
+            }
+            let sid = doc.add_mechanism(
+                label,
+                col,
+                MechanismKind::SideWall {
+                    is_right,
+                    x_offset: half_w,
+                    y_min: side_y_min,
+                    y_max: side_y_max,
+                    height: plane_h,
+                },
+            );
+            doc.set_mechanism_texture(sid, slot);
+        }
+    }
+
     // Apply chosen base card style
     apply_base_card_style(
         &mut doc,
         model,
         opts.base_style,
         plane_w,
-        y_front,
-        y_front + y_span,
+        side_y_min,
+        side_y_max,
     );
 
+    let chosen_mode = if with_side_walls {
+        AutoPopupMode::CrossSlices {
+            layers: created_layers,
+        }
+    } else {
+        AutoPopupMode::DepthSlices {
+            layers: created_layers,
+        }
+    };
     AutoPopupResult {
         doc,
-        chosen_mode: AutoPopupMode::DepthSlices {
-            layers: created_layers,
-        },
+        chosen_mode,
         layer_count: created_layers,
     }
 }
@@ -631,6 +715,65 @@ mod tests {
         assert!(
             (actual_depth_ratio - 2.2).abs() < 0.15,
             "depth/width ratio should stay ~2.2, got {actual_depth_ratio:.2} (y_span={y_span:.1}, w={w_mm:.1})"
+        );
+    }
+
+    #[test]
+    fn cross_slices_generates_valid_interlocking_model() {
+        let mut model = synthetic_cube_model();
+        // Add left & right side quads so the synthetic cube is visible from LeftNegX/RightPosX too
+        for x in [-1.0, 1.0] {
+            let v0 = Vec3::new(x, 0.0, -0.9);
+            let v1 = Vec3::new(x, 0.0, 0.9);
+            let v2 = Vec3::new(x, 1.5, 0.9);
+            let v3 = Vec3::new(x, 1.5, -0.9);
+            let uv = [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ];
+            model.tris.push(TexturedTri {
+                verts: [v0, v1, v2],
+                uvs: [uv[0], uv[1], uv[2]],
+                tex_idx: 0,
+            });
+            model.tris.push(TexturedTri {
+                verts: [v0, v2, v3],
+                uvs: [uv[0], uv[2], uv[3]],
+                tex_idx: 0,
+            });
+        }
+        model.recompute_bounds();
+        let opts = AutoPopupOptions {
+            title: "Cross Model".to_string(),
+            mode: AutoPopupMode::CrossSlices { layers: 3 },
+            base_style: BaseCardStyle::ModelTopDown,
+            ..AutoPopupOptions::default()
+        };
+        let res = generate_popup_from_model(&model, &opts);
+        assert_eq!(res.chosen_mode, AutoPopupMode::CrossSlices { layers: 3 });
+        assert_eq!(res.layer_count, 3);
+        let slices = res
+            .doc
+            .mechanisms
+            .iter()
+            .filter(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
+            .count();
+        let sides = res
+            .doc
+            .mechanisms
+            .iter()
+            .filter(|m| matches!(m.kind, MechanismKind::SideWall { .. }))
+            .count();
+        assert_eq!(slices, 3);
+        assert_eq!(sides, 2);
+        assert!(res.doc.contour_for("side_left").is_some());
+        assert!(res.doc.contour_for("side_right").is_some());
+        let issues = res.doc.validate();
+        assert!(
+            issues.is_empty(),
+            "cross model should fold flat cleanly with no issues: {issues:?}"
         );
     }
 }
