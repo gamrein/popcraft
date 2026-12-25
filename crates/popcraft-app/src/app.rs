@@ -663,6 +663,16 @@ impl PopCraftApp {
         // Base card spread rect
         let card_rect = Rect::from_min_max(to_screen(0.0, 0.0), to_screen(spread_w, spread_h));
         painter.rect_filled(card_rect, 0.0, Color32::from_rgb(250, 247, 240));
+        if let Some(ref bslot) = self.engine.doc.base_texture_slot
+            && let Some(tex) = self.gpu_textures.get(bslot)
+        {
+            painter.image(
+                tex.id(),
+                card_rect,
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         painter.rect_stroke(
             card_rect,
             0.0,
@@ -759,6 +769,18 @@ impl PopCraftApp {
             );
             // Light paper backing behind cut piece so transparent texture regions read like cardstock
             painter.rect_filled(piece_rect, 1.5, Color32::from_rgb(248, 245, 236));
+            // Color-tinted glue tabs (blend seamlessly into meadow/walls when assembled)
+            for (quad, rgb) in &pp.piece.glue_tab_fills {
+                let pts: Vec<Pos2> = quad
+                    .iter()
+                    .map(|p| to_screen(ox + p.x, oy + p.y))
+                    .collect();
+                painter.add(Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgb(rgb.r, rgb.g, rgb.b),
+                    Stroke::NONE,
+                ));
+            }
             if let Some(ref slot) = pp.piece.texture_slot
                 && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
                 && let Some(tex) = self.gpu_textures.get(slot)
