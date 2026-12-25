@@ -164,25 +164,26 @@ fn generate_depth_slices_popup(
     let mut doc = Document::new(&opts.title, card.clone());
 
     let sz = model.size();
-    let aspect_xy = (sz.x / sz.y.max(1e-6)).clamp(0.35, 3.0);
+    let aspect_xy = (sz.x / sz.y.max(1e-6)).clamp(0.30, 4.0);
 
     // Guarantee every layer fits cleanly inside the folded card (width*0.5 + depth <= page_w - 6)
     let max_depth = 34.0_f64.min(card.page_width_mm * 0.25);
-    let max_w = (card.page_width_mm - max_depth - 8.0) * 2.0;
+    let max_w = ((card.page_width_mm - max_depth - 8.0) * 2.0).min(136.0);
     let max_h = card.page_height_mm - 56.0;
 
-    let (plane_w, plane_h) = if max_w / aspect_xy <= max_h {
-        (max_w.min(126.0), (max_w.min(126.0)) / aspect_xy)
+    // Match pixel canvas aspect ratio exactly to panel mm aspect ratio (zero squishing!)
+    let tex_w = 512u32;
+    let tex_h = ((f64::from(tex_w) / aspect_xy).round() as u32).clamp(96, 512);
+    let exact_aspect = f64::from(tex_w) / f64::from(tex_h);
+
+    let (plane_w, plane_h) = if max_w / exact_aspect <= max_h {
+        (max_w, max_w / exact_aspect)
     } else {
-        ((max_h * aspect_xy).min(126.0), max_h)
+        (max_h * exact_aspect, max_h)
     };
 
-    let y_front = ((card.page_height_mm - plane_h) * 0.35).clamp(24.0, 62.0);
-    let y_span = (card.page_height_mm - plane_h - y_front - 14.0).clamp(18.0, 52.0);
-
-    // Render each depth slice from back (index 0) to front (index layers-1)
-    let tex_w = 460u32;
-    let tex_h = ((f64::from(tex_w) / aspect_xy).round() as u32).clamp(220, 460);
+    let y_front = ((card.page_height_mm - plane_h) * 0.35).clamp(24.0, 68.0);
+    let y_span = (card.page_height_mm - plane_h - y_front - 14.0).clamp(18.0, 54.0);
     let overlap = 0.04_f64;
 
     let mut created_layers = 0usize;
@@ -294,44 +295,56 @@ fn generate_gable_house_popup(
             break;
         }
     }
-    let wall_frac = (eave_bin as f64 / 16.0).clamp(0.38, 0.60);
-    let eave_v = (1.0 - wall_frac).clamp(0.40, 0.62);
+    let wall_frac = (eave_bin as f64 / 16.0).clamp(0.35, 0.62);
+    let eave_v = (1.0 - wall_frac).clamp(0.38, 0.65);
+
+    // Bake tight front/back first so we lock 3D/2D proportions to the exact rendered aspect ratio
+    let render_tight = |view: OrthoView, w: u32, h: u32| {
+        render_ortho_view(model, view, w, h, 0.01, 0).crop_to_opaque_bbox(0)
+    };
+    let img_front = render_tight(OrthoView::FrontPosZ, 512, 512);
+    let img_back = render_tight(OrthoView::BackNegZ, 512, 512);
+    let img_left = render_tight(OrthoView::LeftNegX, 460, 460).crop_uv(0.0, eave_v, 1.0, 1.0);
+    let img_right = render_tight(OrthoView::RightPosX, 460, 460).crop_uv(0.0, eave_v, 1.0, 1.0);
+    let img_roof_l = render_tight(OrthoView::RoofLeft, 480, 480).crop_uv(0.05, 0.06, 0.95, eave_v);
+    let img_roof_r = render_tight(OrthoView::RoofRight, 480, 480).crop_uv(0.05, 0.06, 0.95, eave_v);
+    let img_interior = bake_cozy_interior_texture(420, 240);
 
     let sz = model.size();
-    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.65, 1.35);
-    let height_ratio = (sz.y / sz.x.max(1e-6)).clamp(0.75, 1.40);
+    let front_aspect =
+        (f64::from(img_front.width) / f64::from(img_front.height.max(1))).clamp(0.45, 3.8);
+    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.25, 1.80);
 
-    // Scale house to fit cleanly inside folded card: half_w + wall_h + hypot(half_w, roof_h) <= page_w - 14
-    let mut width = 68.0_f64;
-    let mut total_h = (width * height_ratio).clamp(54.0, 82.0);
+    // Preserve exact front aspect ratio (uniform scaling only!) so circles/wheels never squish
+    let mut width = (92.0_f64).min(card.page_width_mm * 0.72);
+    let mut total_h = (width / front_aspect).clamp(18.0, 86.0);
+    width = total_h * front_aspect;
     let mut wall_height = total_h * wall_frac;
     let mut roof_height = total_h - wall_height;
+    let mut house_len = width * depth_ratio;
+
     let closed_reach = width * 0.5 + wall_height + (width * 0.5).hypot(roof_height);
-    let limit = card.page_width_mm - 14.0;
-    if closed_reach > limit {
-        let s = limit / closed_reach;
-        width *= s;
-        total_h *= s;
-        wall_height = total_h * wall_frac;
-        roof_height = total_h - wall_height;
-    }
-    let house_len = (width * depth_ratio).clamp(44.0, card.page_height_mm - width * 0.5 - 32.0);
-    let y_min = ((card.page_height_mm - house_len) * 0.48).max(24.0);
-    let y_max = y_min + house_len;
-
-    let render_tight = |view: OrthoView, w: u32, h: u32, u0: f64, v0: f64, u1: f64, v1: f64| {
-        render_ortho_view(model, view, w, h, 0.01, 0)
-            .crop_to_opaque_bbox(0)
-            .crop_uv(u0, v0, u1, v1)
+    let limit_w = card.page_width_mm - 12.0;
+    let limit_y = (card.page_height_mm - 32.0).max(40.0);
+    let scale_w = if closed_reach > limit_w {
+        limit_w / closed_reach
+    } else {
+        1.0
     };
+    let scale_y = if house_len + width * 0.5 > limit_y {
+        limit_y / (house_len + width * 0.5)
+    } else {
+        1.0
+    };
+    let uniform_scale = scale_w.min(scale_y);
+    width *= uniform_scale;
+    total_h *= uniform_scale;
+    wall_height = total_h * wall_frac;
+    roof_height = total_h - wall_height;
+    house_len = (house_len * uniform_scale).max(20.0);
 
-    let img_front = render_tight(OrthoView::FrontPosZ, 512, 460, 0.06, 0.00, 0.94, 0.99);
-    let img_back = render_tight(OrthoView::BackNegZ, 512, 460, 0.06, 0.00, 0.94, 0.99);
-    let img_left = render_tight(OrthoView::LeftNegX, 460, 460, 0.08, eave_v, 0.92, 0.99);
-    let img_right = render_tight(OrthoView::RightPosX, 460, 460, 0.08, eave_v, 0.92, 0.99);
-    let img_roof_l = render_tight(OrthoView::RoofLeft, 480, 460, 0.14, 0.10, 0.86, eave_v);
-    let img_roof_r = render_tight(OrthoView::RoofRight, 480, 460, 0.14, 0.10, 0.86, eave_v);
-    let img_interior = bake_cozy_interior_texture(420, 240);
+    let y_min = ((card.page_height_mm - house_len) * 0.48).max(20.0);
+    let y_max = y_min + house_len;
 
     let contour_front = extract_alpha_contour(&img_front, 24, opts.contour_epsilon_px);
     let contour_back = extract_alpha_contour(&img_back, 24, opts.contour_epsilon_px);
@@ -359,7 +372,7 @@ fn generate_gable_house_popup(
             width,
             wall_height,
             roof_height,
-            eaves_overhang: 3.5,
+            eaves_overhang: 2.5,
         },
     );
     doc.set_mechanism_texture(house_id, "house");
@@ -497,5 +510,41 @@ mod tests {
             issues.is_empty(),
             "auto depth-slice popup should validate cleanly: {issues:?}"
         );
+    }
+
+    #[test]
+    fn wide_low_model_preserves_aspect_ratio_without_squishing() {
+        let mut model = synthetic_cube_model();
+        // Stretch into a low, sleek sports-car proportion: X=3.0, Y=0.9, Z=1.2 (aspect ~ 3.33)
+        for tri in &mut model.tris {
+            for v in &mut tri.verts {
+                v.x *= 1.5;
+                v.y *= 0.6;
+                v.z *= 0.65;
+            }
+        }
+        model.recompute_bounds();
+
+        let opts = AutoPopupOptions {
+            title: "Sports Car".to_string(),
+            mode: AutoPopupMode::GableHouse,
+            ..AutoPopupOptions::default()
+        };
+        let res = generate_popup_from_model(&model, &opts);
+        if let MechanismKind::GableHouse {
+            width,
+            wall_height,
+            roof_height,
+            ..
+        } = res.doc.mechanisms[0].kind
+        {
+            let panel_aspect = width / (wall_height + roof_height);
+            assert!(
+                (panel_aspect - 3.33).abs() < 0.25,
+                "sports car aspect ratio should stay ~3.33, got {panel_aspect:.2}"
+            );
+        } else {
+            panic!("expected GableHouse");
+        }
     }
 }
