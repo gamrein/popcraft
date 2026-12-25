@@ -3,18 +3,27 @@
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R] /Count 4 >>
 endobj
 3 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 8 0 R /Im1 9 0 R /Im2 10 0 R /Im3 11 0 R /Im4 12 0 R /Im5 13 0 R /Im6 14 0 R /Im7 15 0 R >> >> /Contents 6 0 R >>
-endobj
-4 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 8 0 R /Im1 9 0 R /Im2 10 0 R /Im3 11 0 R /Im4 12 0 R /Im5 13 0 R /Im6 14 0 R /Im7 15 0 R >> >> /Contents 7 0 R >>
-endobj
-5 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
 endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im0 13 0 R /Im1 14 0 R /Im2 15 0 R /Im3 16 0 R /Im4 17 0 R /Im5 18 0 R /Im6 19 0 R /Im7 20 0 R >> >> /Contents 9 0 R >>
+endobj
 6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im0 13 0 R /Im1 14 0 R /Im2 15 0 R /Im3 16 0 R /Im4 17 0 R /Im5 18 0 R /Im6 19 0 R /Im7 20 0 R >> >> /Contents 10 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im0 13 0 R /Im1 14 0 R /Im2 15 0 R /Im3 16 0 R /Im4 17 0 R /Im5 18 0 R /Im6 19 0 R /Im7 20 0 R >> >> /Contents 11 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 909.92 663.31] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im0 13 0 R /Im1 14 0 R /Im2 15 0 R /Im3 16 0 R /Im4 17 0 R /Im5 18 0 R /Im6 19 0 R /Im7 20 0 R >> >> /Contents 12 0 R >>
+endobj
+9 0 obj
 << /Length 820 >>
 stream
 0.98 0.97 0.94 rg
@@ -37,8 +46,8 @@ BT /F1 7 Tf 181.42 12.76 Td (50 mm Kontrollmass) Tj ET
 
 endstream
 endobj
-7 0 obj
-<< /Length 11420 >>
+10 0 obj
+<< /Length 11952 >>
 stream
 0.1 0.1 0.1 rg BT /F1 9 Tf 34.02 643.46 Td (PopCraft - M\344rchenhaus 3D \(180\260 Pop-Up\) [Seite 2: Mechanismen]) Tj ET
 0.2 0.2 0.2 rg BT /F1 8 Tf 39.69 589.61 Td (M\344rchenhaus \(3D-Satteldach\) [1]) Tj ET
@@ -132,7 +141,9 @@ q 187.09 0 0 102.05 62.36 45.35 cm /Im7 Do Q
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 62.36 272.13 m 72.21 266.76 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
-72.21 266.76 m 111.60 313.98 l S
+72.21 266.76 m 79.21 274.96 l S
+0.08 0.08 0.08 RG 0.85 w [] 0 d
+79.21 274.96 m 111.60 313.98 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 111.60 313.98 m 112.11 316.96 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
@@ -184,9 +195,9 @@ q 187.09 0 0 102.05 62.36 45.35 cm /Im7 Do Q
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 378.57 366.17 m 378.57 379.59 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
-378.57 379.59 m 395.93 379.84 l S
+378.57 379.59 m 396.19 379.59 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
-395.93 379.84 m 396.71 366.17 l S
+396.19 379.59 m 396.71 366.17 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 396.71 366.17 m 401.37 365.68 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
@@ -194,9 +205,11 @@ q 187.09 0 0 102.05 62.36 45.35 cm /Im7 Do Q
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 401.37 354.74 m 398.78 353.75 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
-398.78 353.75 m 398.26 342.81 l S
+398.78 353.75 m 398.52 342.56 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
-398.26 342.81 m 421.84 369.40 l S
+398.52 342.56 m 415.11 361.45 l S
+0.08 0.08 0.08 RG 0.85 w [] 0 d
+415.11 361.45 m 421.84 369.40 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
 421.84 369.40 m 449.05 338.34 l S
 0.08 0.08 0.08 RG 0.85 w [] 0 d
@@ -333,11 +346,169 @@ q 187.09 0 0 102.05 62.36 45.35 cm /Im7 Do Q
 0.12 0.12 0.12 rg BT /F1 6.5 Tf 254.79 94.88 Td (IR) Tj ET
 1 1 1 rg 123.01 131.15 65.80 8.5 re f
 0.12 0.12 0.12 rg BT /F1 6.5 Tf 125.51 133.15 Td (INNENRAUM \(BERG\)) Tj ET
-0.15 0.15 0.15 rg BT /F1 7.5 Tf 34.02 14.17 Td (Legende: Schnitt = schwarz durchgezogen | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Klebelaschen: 1L/1R auf Grundkarte, FL/FR/RL/RR innen an Wand L/R) Tj ET
+0.25 0.25 0.25 RG 0.45 w [] 0 d
+10.77 19.84 m 28.91 19.84 l S
+19.84 10.77 m 19.84 28.91 l S
+15.87 15.87 7.94 7.94 re S
+881.01 19.84 m 899.15 19.84 l S
+890.08 10.77 m 890.08 28.91 l S
+886.11 15.87 7.94 7.94 re S
+10.77 643.46 m 28.91 643.46 l S
+19.84 634.39 m 19.84 652.54 l S
+15.87 639.50 7.94 7.94 re S
+881.01 643.46 m 899.15 643.46 l S
+890.08 634.39 m 890.08 652.54 l S
+886.11 639.50 7.94 7.94 re S
+0.15 0.15 0.15 rg BT /F1 7.5 Tf 34.02 14.17 Td (Legende: Schnitt = schwarz durchgezogen | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Klebelaschen: 1L/1R Grundkarte, FL/FR/RL/RR Giebel, IL/IR Innenraum) Tj ET
 
 endstream
 endobj
-8 0 obj
+11 0 obj
+<< /Length 2534 >>
+stream
+0.25 0.25 0.25 RG 0.45 w [] 0 d
+10.77 19.84 m 28.91 19.84 l S
+19.84 10.77 m 19.84 28.91 l S
+15.87 15.87 7.94 7.94 re S
+881.01 19.84 m 899.15 19.84 l S
+890.08 10.77 m 890.08 28.91 l S
+886.11 15.87 7.94 7.94 re S
+10.77 643.46 m 28.91 643.46 l S
+19.84 634.39 m 19.84 652.54 l S
+15.87 639.50 7.94 7.94 re S
+881.01 643.46 m 899.15 643.46 l S
+890.08 634.39 m 890.08 652.54 l S
+886.11 639.50 7.94 7.94 re S
+0.2 0.2 0.2 rg BT /F2 9 Tf 34.02 643.46 Td (PopCraft - M\344rchenhaus 3D \(180\260 Pop-Up\) [Seite 3: Duplex-R\374ckseite, gespiegelt]) Tj ET
+0.35 0.35 0.35 rg BT /F1 7.5 Tf 34.02 14.17 Td (Duplex-Hinweis: Seite 2 + Seite 3 beidseitig drucken [an kurzer Kante spiegeln / Querformat]. Fadenkreuze in den Ecken dienen der Passerkontrolle.) Tj ET
+0.94 0.90 0.81 rg
+741.26 403.94 110.55 184.25 re f
+0.58 0.41 0.28 rg
+598.60 403.94 151.17 184.25 re f
+0.46 0.31 0.20 RG 0.4 w [] 0 d
+623.79 403.94 m 623.79 588.19 l S
+648.98 403.94 m 648.98 588.19 l S
+674.18 403.94 m 674.18 588.19 l S
+699.37 403.94 m 699.37 588.19 l S
+724.57 403.94 m 724.57 588.19 l S
+0.58 0.41 0.28 rg
+455.93 403.94 151.17 184.25 re f
+0.46 0.31 0.20 RG 0.4 w [] 0 d
+481.13 403.94 m 481.13 588.19 l S
+506.32 403.94 m 506.32 588.19 l S
+531.51 403.94 m 531.51 588.19 l S
+556.71 403.94 m 556.71 588.19 l S
+581.90 403.94 m 581.90 588.19 l S
+0.94 0.90 0.81 rg
+353.88 403.94 110.55 184.25 re f
+0.94 0.90 0.81 rg
+656.22 165.83 195.59 218.27 re f
+0.94 0.90 0.81 rg
+389.76 165.83 195.59 218.27 re f
+0.94 0.90 0.81 rg
+656.22 41.10 195.59 110.55 re f
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+847.56 583.94 m 847.56 408.19 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+745.51 583.94 m 745.51 408.19 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+602.85 583.94 m 602.85 408.19 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+460.18 583.94 m 460.18 408.19 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+358.14 583.94 m 358.14 408.19 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+660.47 170.08 m 660.47 272.13 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+847.56 272.13 m 847.56 170.08 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+754.02 379.84 m 754.02 170.08 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+394.02 170.08 m 394.02 272.13 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+581.10 272.13 m 581.10 170.08 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+487.56 379.84 m 487.56 170.08 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+847.56 147.40 m 847.56 45.35 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+754.02 147.40 m 754.02 45.35 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+660.47 147.40 m 660.47 45.35 l S
+0.45 0.40 0.35 RG 0.45 w [4 3] 0 d
+771.79 233.01 m 771.79 183.71 l S
+
+endstream
+endobj
+12 0 obj
+<< /Length 4876 >>
+stream
+0.95 0.93 0.88 rg
+28.35 595.28 853.23 39.69 re f
+0.12 0.14 0.18 rg BT /F2 13 Tf 39.69 610.87 Td (PopCraft - Bauanleitung: M\344rchenhaus 3D \(180\260 Pop-Up\)) Tj ET
+0.35 0.38 0.42 rg BT /F1 8.5 Tf 39.69 598.68 Td (Seite 4 von 4 | 180\260-Klappkarte zum Ausschneiden, Rillen, Falzen und Kleben) Tj ET
+0.15 0.25 0.45 rg BT /F2 10.5 Tf 39.69 566.93 Td (Schritt-f\374r-Schritt-Zusammenbau) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 544.25 Td (1. Drucken & Massstab pr\374fen) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 531.78 Td (Seite 1 \(Grundkarte\) und Seite 2 \(Teile\) im Massstab 100% \(ohne Seitenanpassung\) auf) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 520.72 Td (200-250 g/m\262 Karton drucken. Optional Seite 3 als Duplex-R\374ckseite auf Seite 2 drucken.) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 500.31 Td (2. Alle Falzlinien vorrillen) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 487.84 Td (Vor dem Ausschneiden alle roten \(Bergfalz\) und blauen \(Talfalz\) Linien mit Lineal und) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 476.79 Td (Falzbein \(oder leerem Kugelschreiber\) leicht anrillen - so knickt der Karton sauber.) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 456.38 Td (3. Konturen, Fenster & Klappt\374r schneiden) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 443.91 Td (Alle schwarzen Linien ausschneiden \(Dach + Kamin entlang der Kontur\). Fenster-Innenfl\344chen) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 432.85 Td (mit Bastelmesser austrennen; bei der Haust\374r die linke rote Falzlinie NICHT durchschneiden.) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 412.44 Td (4. Hausk\366rper & Dach vorfalten) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 399.97 Td (Streifen [1L | WAND L | DACH L | DACH R | WAND R | 1R]: 1L/1R als Talfalz nach aussen,) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 388.91 Td (Traufen \(BERG\) und Dachfirst \(FIRST\) als Bergfalz sauber vorfalten.) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 368.50 Td (5. Giebel & Innenraum einkleben) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 356.03 Td (FRONT, R\334CK und INNENRAUM in der Mitte \(BERG\) falten. Laschen FL/FR vorne, RL/RR hinten) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 344.98 Td (und IL/IR mittig von innen sauber an WAND L und WAND R kleben.) Tj ET
+0.12 0.14 0.18 rg BT /F2 9 Tf 39.69 324.57 Td (6. Auf Grundkarte kleben & Klapp-Test) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 312.09 Td (Grundkarte entlang der blauen Mittelfalz falten. Laschen 1L und 1R auf die markierten) Tj ET
+0.25 0.27 0.30 rg BT /F1 8 Tf 48.19 301.04 Td (Felder 1L / 1R der Grundkarte kleben, kurz trocknen lassen und langsam auf 0\260-180\260 testen.) Tj ET
+0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d
+470.55 470.55 331.65 102.05 re B
+0.15 0.25 0.45 rg BT /F2 9.5 Tf 481.89 555.59 Td (Linien- & Falz-Legende) Tj ET
+0.08 0.08 0.08 RG 1.1 w [] 0 d
+481.89 538.58 m 544.25 538.58 l S
+0.2 0.2 0.2 rg BT /F1 8 Tf 552.76 535.75 Td (Schnittlinie \(durchschneiden\)) Tj ET
+0.86 0.15 0.15 RG 1.1 w [6 3] 0 d
+481.89 521.01 m 544.25 521.01 l S
+0.2 0.2 0.2 rg BT /F1 8 Tf 552.76 518.17 Td (Bergfalz \(nach aussen knicken\)) Tj ET
+0.15 0.38 0.92 RG 1.1 w [6 2.5 1.5 2.5] 0 d
+481.89 503.43 m 544.25 503.43 l S
+0.2 0.2 0.2 rg BT /F1 8 Tf 552.76 500.60 Td (Talfalz \(nach innen knicken\)) Tj ET
+0.45 0.32 0.12 RG 0.9 w [3 2] 0 d
+481.89 485.86 m 544.25 485.86 l S
+0.2 0.2 0.2 rg BT /F1 8 Tf 552.76 483.02 Td (Klebeziel auf Grundkarte \(1L / 1R\)) Tj ET
+0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d
+470.55 300.47 331.65 153.07 re B
+0.15 0.25 0.45 rg BT /F2 9.5 Tf 481.89 436.54 Td (Aufbau-Schema: Querschnitt bei 180\260) Tj ET
+0.35 0.52 0.28 RG 1.8 w [] 0 d
+504.57 328.82 m 768.19 328.82 l S
+0.80 0.18 0.16 RG 1.5 w [] 0 d
+551.34 328.82 m 574.02 328.82 l 574.02 379.84 l 636.38 422.36 l 698.74 379.84 l 698.74 328.82 l S
+698.74 328.82 m 721.42 328.82 l S
+0.15 0.38 0.92 RG 0.8 w [4 2 1 2] 0 d
+636.38 317.48 m 636.38 428.03 l S
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 557.01 317.48 Td (1L) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 707.24 317.48 Td (1R) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 534.33 354.33 Td (WAND L) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 704.41 354.33 Td (WAND R) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 574.02 405.35 Td (DACH L) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 667.56 405.35 Td (DACH R) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 622.20 429.45 Td (FIRST) Tj ET
+0.15 0.15 0.15 rg BT /F1 6.8 Tf 608.03 345.83 Td (INNENRAUM) Tj ET
+0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d
+470.55 39.69 331.65 243.78 re B
+0.15 0.25 0.45 rg BT /F2 9.5 Tf 481.89 266.46 Td (St\374ckliste & Material) Tj ET
+0.2 0.2 0.2 rg BT /F1 7.8 Tf 481.89 249.45 Td (Grundkarte: 297 x 210 mm [aufgeklappt], Klebelaschen: 8 mm) Tj ET
+0.2 0.2 0.2 rg BT /F1 7.8 Tf 481.89 236.69 Td (- #1: M\344rchenhaus \(3D-Satteldach\)) Tj ET
+0.32 0.34 0.38 rg BT /F1 7.5 Tf 481.89 51.02 Td (Werkzeug: Bastelmesser/Schere, Lineal, Falzbein, Weissleim) Tj ET
+
+endstream
+endobj
+13 0 obj
 << /Type /XObject /Subtype /Image /Width 640 /Height 448 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 282433 >>
 stream
 xœŒı×4Mzœ	ŞÒ^Çï‡Z$Ar8T  „V­hˆFChhAP9³f{	s´×°s´c¶ûº?îù}wïš••eeEfeeFÆîï‘ÿêóßöã¿òíÿæ×¾óÇîıKßùã¿ò·|¯ÿÕï¸å{ıÄ¯ç­ÿ‰_ÿ®Ÿ¸•¿òWìßŞò¯×Oşæwkå¯×O}ù»ÿío|enáÖßæZókßù¯¿ô÷ñ§ë{îÅ·løS_şŸpÉ[s_ıìoïÏ|å{oå½ßò½nıOıÖ÷Ü;knY…oÃßúŸûİ¿ËÂÏşÎß½÷Ÿñ¶?ÿ»ßwëï¥õ¿ı½?÷;÷çïûîußŞşo%åú+ßs¯[¸ò÷~åáßı½[¸b¿ğ{ßwËZøwï§¿rïÚáíá–ÙÕ½¼}ä·´Ÿ[ÿï¾ïÿï©°~æw¾÷ÖwWÚäVŞÂösË÷Ú>ışwØŞ'¿«Ÿğò½î+ş)GuËW€ÄWlå…ï½Ò~nı—ı—½¡öù»ß÷“_şî{İnï)£ká“sÅ´ŞçYçüwt$\íá+ß{ç\—Ògïn?÷-ûßRò®İ—uí¸âª_Ö>o%¯ûªúö~ËÇÀïº.ù ü§îP[®˜vş_Ê/«òp ì…ûV+½6Q%áı[WßîàùG÷•Š}ù»½R¿ÂOÜAŞÇ÷†úw„w&›Ó«
@@ -1545,7 +1716,7 @@ uå#c´ øéÊUµ´°¿	×,êÎcøïhÊ×qˆ‘n4g¢Ãt/²
 	Áì-ÒxKø×Ö˜u¨åJ¶Œæö¥Rø1>(8¸´ôsãoĞsR3Ñ›®/Ò¥>RÆánæ>vh®¶vëÉY÷äâ™‹m«ùê¡*”èx·Ôš+ûw«aëôe Øİ'ÀU…şì®Iéàn¬•¥áÂ˜¬x;F‹N.±äeß‹)Ê±X'™W‰ÿĞØ@*Çú 2"RÃP=k[€z<•k®jpÈ>ÒuQ¥šÆ‚¶õnxÅÍ51&·< ²™„s8Jr¾Qè<Ãp1ZæçzLäù¹å2Vf®ÖÅ4ü’£ÒåÂÁì3‚û‡Oı. µyí§"Ê‚3ÎëÄ‚‰31Yõ6s™Y °h¯3•\QA#0Ö±C;VX\xÿ»gv{m§KM^İBy~şöCPàrsã;[Ï^ß~æÊşñK7^xóğ«oMV*nÁVS›$óÒÔ~­N'¨)­ Ñ¸g!lÒ²3¤¸÷²Saƒ/ŠìÜb²äåV±]:&ÄÇåéÇ} jKRÒ{U–$‡ØM,0Um+ÏjåìbİTVQæoÑá†f|ï„}‰òSŒ´Ùn›œ{¥Ï«"¨XñçrªQ¦©	— õ0ËEbb€ğN	;ÙN\iÖ)HJuÔÎ"ıÑªˆD<7ğM>; KøîU±9eòº¶sÂ¸ 5ò2£nc«Ff†èJ52Ä¸Ôá”^«‚ü2ş3˜cLr¤rRt!€stQtô^û¦V’Y¡ØÂ2	İT(àËJíŞ±®ÄËÎ!Ë“d};âó`¨©('äU€;ÀJQ~õ˜¨	¶=a¾ğëÿ¸-Ë
 endstream
 endobj
-9 0 obj
+14 0 obj
 << /Type /XObject /Subtype /Image /Width 361 /Height 422 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 193484 >>
 stream
 xœìıt\W²=¯ÿo&R“˜%cš™cĞL±ãpì˜Bfffff±Ì±™Ã`f’d‹ü}{WÛRX™÷ŞLFwÕnµZm©û}«víÚõÿ«<*¿cR½ˆIõ"'sEM‘5µ^Ô´zQÓëEÍ¨WenªÓëW›V§ÊÌzÕfÔ­2µvÄÌúÕfÖ­:£v¬™u"fÕšQ;rfí¨Yu«Î’ÛW™]·Ê¼ÕæÔÇ#³‹˜S;jNíÈ¹u¢æÕ­2ûñˆùõ«ÎÅ+×«2¯^•YuªL«w÷”º5§Ô­1«Nu®ÚÕ°&=^•ë±*ÿM•GåQyüßSëGM«5¹aÔÌÚ‘³ GÌPÔ‰˜/ŸKŸƒU/röc¸/ç×Âs€óêFÍy,|^¨¹‡-¬_u~¨…uªÌÃs	_ÏÇmÔ¼:‘s‰'U'Õ­ñ¸Q	•GåñïyLªşô˜Ä¨5·¢¦ :ŸY›È0û±°Ùu"ğåìÇ ¸3§NÔ¬Úásl˜ ® ,¨W…H"x2¿nîC‹œûXÄ‚:Uf?†;xpîã‘s˜ñhøÀÅ÷ãÆ¤G£<ÿ›*Ê£òø?:ÊĞcR}¬¨I¸ ¸E¼± AõYG0Ò¨‰;X3gb ¤näÆá€µ#	†@ˆu£æ×­2¿^U<>1"ä2µ«,ª_}æÃ¡Ä:U¦"a©Ğ¨>ùñjX“hTô(@ƒ¸Q	•GåñïyLªV†õ±"'5ÀŠšÔ	Ë„
@@ -2350,7 +2521,7 @@ WKÎµ;è%xKzrôYâ«xŸÂÔWQ5,ğ«¨¡ö¶dûÑy°ncúY‰Ü²Rø¯½Ig [wö­òÙÖ™¬×ÆÇOi
 Á¥áíœ„Ç†hã¶˜Úí¼ìş0v·ÕJ"æı˜œı6"¶c+H¡¶]a&D+y™7¯G™ÄjÜ^ÏÌÛ ÆùÿÉîÁN
 endstream
 endobj
-10 0 obj
+15 0 obj
 << /Type /XObject /Subtype /Image /Width 361 /Height 422 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 155088 >>
 stream
 xœì½ux]ç•5şÇ÷ÕBƒd5i‡¾™N;Ó™rbÛÁRÀaæ6m°Çì ‹Û"CØ¶X¶%C8šcˆ3Èa4ı~ö{îM2m'muŸóè\]8÷¼ëİ{íµ×şÿşâocì5fŸs ½Ç˜;®;hŸÑí3v@Ÿ÷ïsÃşın<°ßô½é İ¯ß¿ßuıû\7 ïûï6vßŞ7°ÛMív}ÿ>cö+¿nÿ>cú÷Á®ß·ëğõ€~cô= ïµúĞoìş}Çî¯8v»n@¿Ñû÷s`¿Ñï9ú=¯=xkÚıÎ¿§®[×­ëö¿°ç‡¡Çè?{ıÁŸ»a@ùõû÷; ÷ 7Ğï¦ûí_vƒ~	<¹~ÿ¾€”ëè{Ã}o8¨ï[úÜp@Ÿ›Ş¿Çıo8h·›Ùı†wÓïA»_àn7¸ûØv»á İG{Ï.èèºuİ>µ7AÇ£Çuî}Í€=°üÇîWĞ¸é =N0ğØMˆAĞ»ïÚí–Cö; üÆûŞxP¿±ôÁo¨(J!¼\@Ÿëè}ãÁ»è„Á÷ˆI®Œ= ïµû÷ë‚®[×íOî6fÀû\È_İ„…OØ}ì€¾LRÜ)	¾tà+Ù¿÷XÜá Æcû—+ô¹é =­\ îfaªĞ Œ .ø§vG.ƒÀcôA{9xÑï9vİ]·®Û§û6¦? Ã‡ „è±ĞãºuìsİAŸ¿aÿræ!ïÀÚWä (Prİ€Ş7²çõøhĞçÆƒu0&aFƒÜˆ2”ë@ª‚; IÙw¾îÀ~cè{İ»ó8xş}ïë¾½1ßŞsÌ!8ö’äĞ£óï©ëÖuëºıÁocú#Š@ àC²ÿ×á8`Ï±ìuİş{nÚF¿ëû÷ÓŸ0ô³_¯›€'0ü`Èq ‘Ò1ûõ›ŠãFd7KÊn>d÷k÷-G° å–o–É@@îô;Ÿ½şß÷ûoŸû È×ıztş=uİºn]·?ømÌ~»é¯c€İ¯Ã±ÿîcy(N@……)‰PDcö+
@@ -2999,7 +3170,7 @@ gÑóàÆÀ9Öà-œ)up	7On	\¼ë€=ĞƒåÆ¼—F±ó*^Xô†jìŸO6Öa·x‹×‡pûá-lŒû[b‡øjà
 ˜3/I€'!.ùW^˜€l8 ÇÂ<l:²,]O#›Ã^ş^ÉaŸø^Û2®Œî@^7ÚÔhíÿœ–qY
 endstream
 endobj
-11 0 obj
+16 0 obj
 << /Type /XObject /Subtype /Image /Width 269 /Height 203 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 78884 >>
 stream
 xœİ½˜Ue¶-úî¹İP»`ªŠ"§¢È9‰v·JÎ¡ÈIÀDN¢"9ç ’sPDEÉsèn»Û€dIE(2UTñŞcşÿÚ¥÷ô9‡óÎí¯¿æ[ìoÕÚk¯8Ç?ç˜é?‘ëX(>FÄågî#9ñ,±GB1X9ÊuvÈ}ŒŸ¹äŒ=ƒø-’“_eû¡6âÓÖ¹ö×Îş\8~ÅÅí¯°§Vp%ZôÃœ±Æg‚¯x1¸N»`AG³#‹¿ûìNªşÄüê÷Áehñ·lqºŸrFû³èfu
@@ -3335,7 +3506,7 @@ Nl¼qJ ‹1H‚½V¼;B)!´@`a´‡œğó¹y•°~Œ@¨Dl7)nâ›RR¯	Ğàˆ¨J °ôŠ5~\4l°‘VY`
 •#xe°£™_™²Ai'réZ‘ÛÛù	uÏ,G¸­Juå§€¾>È¾‚üãb ~³ÊA• 8 ˆ-ğä+=¸¿…š^æÿ-z”
 endstream
 endobj
-12 0 obj
+17 0 obj
 << /Type /XObject /Subtype /Image /Width 269 /Height 203 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 78774 >>
 stream
 xœİıt÷™>ÿ¾»P£š^Ô;ÕİÆ%Å±é zÕ÷Ø¦WS*èîtDsïSŒ8É¦»°)B$z“Äÿÿ<ÏûùÌ•³›Í’³»''Òœ{æÎ;3wæ}Ş^şÿÙß×|S³Îşğº_Õ¬óeÍÚ_‡Õù:¬îWaµ¿
@@ -3666,7 +3837,7 @@ rÎ³â€Î.3¨Á0)eÄN©Ó.J{pQÛYóÛ=¸°õ(ÜU>YŞ7šÕ¢=S€¢Jİè¥àÉ€*¹ şäûV¶µ,åÁåmÇ,¤Ğ‡
 w©íÿ?r$Ç
 endstream
 endobj
-13 0 obj
+18 0 obj
 << /Type /XObject /Subtype /Image /Width 202 /Height 153 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 30986 >>
 stream
 xœ]½[gKrİHœî®ª®¾3qH‘3äP²LR¦,ÀÁ)^G4üdóbŠ‚-ÀßÀ@Î…s%ğWñ›á’lQ$ÏéîsR3ç?„kıÖŠÜ5?UÿÚ;wfdÄŠ‘‘¹?¼yùá“ù¼˜ÏÛÇ/?xòòí“wæÿo^}ğäÕ››WoŸ¼úàæÅ››¯Ÿ<ûDÿ¿yòòı'Ï>¸yùöæùÛÇÏ?˜ÏÍ‹õyù¿™Ÿ?xòüƒ'/Ş<yöæF?LãóÿÜşöfş>7ÎóÃ›ÇÏŞª©y´nœ|Ù3İ~óâ#õíùG·Ó™—ó³uSz(ÿ§¿|£§å>Hg®tgøLßxúGjgôìí}Ğ—ŞÎÔúœAÑòãîí<âåˆåõ=qD!ù××7/_Ï7G€¦ôÂÍŞÏS>¼Õ#>¼}ñÑ<e>7Ïg8Ó²5#ÔOwşñHøÅëÛwŞÜ¼;¿wûêı»Wïë×w^ÏçÉ|ô¬··35Ó‡çoî^¼?©@Ş>¢‘VÏBbÎón#I×f*O·<G 3ãj-óë/gfs"e¢ı =îÕ<ô½'¯şÿË?w@=ñ±~üò£'/?âÿ™SıÕÓ1’wƒ3;3(Í)İ– Ó7qI‘EªÀıë\6b–Ÿù×ÊÖªù·c#yuï¶ıTŸu;¢[é!Ìf;ö>TSÙüÿ´3wqåôß·^EW÷ö›gU°6î-¥ÜÎ_};¿jà<e† ãò÷úæfìŞ<ÿ˜kæ3úÆÏ‘dfM˜ï­Öv_5İÓìèùhS¡¡N!cGë"İ•/§WÈ)uØwñƒ¦u%Y]Mou—`äÙÇO_éKOóÉ;Wíúàv¤$ÉK—ôQ;}ù±ÿWkR-~5yşWƒèóüï©ßRbâ¦©…¯´Ö9Âõ`’[Püß°ôAT·†>Ä0*mQ¡Á%”A:ƒ¬<ÑşmÎ÷sÍ=xk¼Ê¸<ƒÛÏòà'v¢óıãy„'HmÎ7[„?Ÿ[‰k¾§W«9QƒUÂ‹Ü>|£°ˆ"F*+Ód-à¤ÃãMôCík½p–("¢«1J%l&ˆB‹- ÃSÿ]å¯zŠ¥'õ‹	ç¡on^şÇÇ/V» ßX¶8TáøÛª6õƒ¡ÉSÃ¯jdš²«Ö«×²mĞ-,Vt¤\Yá´('R]LÎ_¥ŞFK9S¨nÓ;:HœÈBõ¿®ñí–'ŞdÁí8ı™y@f…É³bPÑ7»ÈBnTÎvdëPã?óRáÓséUÍóLå@ÌydSo“åûY·f£ç=9âH†Ç™9ŒÇÔÂE,™tO—©Ãxœ=×ÇmòĞğ‡Â@Hk£ ôÿíÍ»ßr´kTb/‹!¸e)ÅM1>‘±è2iİó×Ÿ½yôl·~µ¿~b?şìƒ[ëóM¨É<ª*.éçüé‘D„SÎDûÆ>Ü™çog\áoüÕjãNJ2·!şk”¶ıTşešŠ²IÉƒc˜ØEÚ÷ä*"Kuí.
@@ -3801,7 +3972,7 @@ Voçe39şoB•õM‡™CØì[İç<—°1ªè!(Ñ:·pâ}/;ã°~÷Û¿p<oD–dXJölÍğğô|E±4xvY#¬2
 úaònÍœMÛ: u(÷ü`™$5e_ÛÆqåKğg'»ü>Ó9 îßÿÎß_ÿ]8ÔÍ°ˆú^‡´ºÒõ±Ñá)§A%®6èÏ.ˆ£r(›½ƒıİÓxksM#Y§fÒu¢~Tûº¸„AKXÿÊ„z~Õá¤?QQ¹®s‘—ôÕ¬HYR!{oQn0‰ÍŞî8•gW‘5-i\ÒÄ±XæƒÓXµ`ş^^8 GQÊ\™÷ƒ[ ªpòÁ:,8’ˆXcfF8¡ÔŠT¡J~œ·ÉôµY½~_¥×3:¼»ÆR‘‹g#­EıâG§òù?;ãÚD
 endstream
 endobj
-14 0 obj
+19 0 obj
 << /Type /XObject /Subtype /Image /Width 234 /Height 153 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 39362 >>
 stream
 xœe½÷×¥Wu&¸V7ªª¯¾PAÁİvÛ3m7`nO¯5kú—Áî±Œ„TÊ¹’T’ªT9* I !bcÊ› PŠ¥‡ncP¨ d÷oóGLï'íó~êZw}ëÖ½ï}ßö~ö³÷ÙgŸÿ?ÿŞYñÆ²¹7–-¼1³ğú²oÌ¬zcfåëËVşrÅÂ[3+ß\¶òÍº`fÅ±eúvåËV¾¾tÅ›x¿¢Ş¼±Ìïëõæò•Gë²úvùJ[òÛúÛotñÑ¥oÖİêâú[Ÿ,]x«µ¬>Y¨k^ŸY¨;×·õ¸z­&ñıä‰x&Õ¸áÊ×Ñ¶ú-¸lE5^ßZ¾ªn‹¾ Ùõ|È7xóz}â»±ì;/[ßö¯ªUGgæßX¶ª~õº~^Åûj6~~lÉüëËæë·Õ£·j(4nì5Ä¿ìG¸ÆdfE]‰oëAõÂõu[Ü9ƒV7œÃ¨.­iª§xXx7ß™}a{Ğ~~[×ˆy¾êšºê˜~X#¹¤ºY#s¼º©_½9SÃ¥ùâê2M7g“]àÄqxë¿.;ÿš=[®Ú½åÊ½WìİyÙşİ›¯Ü}ÅU{·^}`ûUû¶_³oÛ§÷ï¸jïö»¯¸rï¶+÷Ôk{}{ÕŞmWÕ›=ÛëWzá¿{·_¹ggıÅ·ûêšºş^½oÛU{w\½¯Şì¸†¶ôÖÈ¼±tşõ¥õ}©ŞUû«¯-`ÊêÍ±.J#‡2©.£ğ`¸4Å5>uemÆ2.[ZêÛ£Kç5ïgÜS¹H¨<YĞ…IŞvÙ*Iò›ËV³©h-îlÑõ¤³/¹3ŸYšYy¶VòAR"N¨‰ë#–aöWb¯¨ûD‹ù	ûkñ˜>·…¶äs¶~B¥Xª­›ğËWAm‡By <,(ôãIıÅƒØHø´’^_æD+1PFş„íT/êok..à¼`"êš%ÖMÜPj¨»-_¥Y®×ÍØqi‰ß¾[>}`ç’ä}[÷íº|_‰ñm×ØQ‚}Õş­Ÿ9°íêıÛ®Ù»õÊ=›ëˆ«ävßÖõ~ß¶+÷mƒ„ïÙ¶¿$ÿÊõß«ìÄOlÇûëçÛë“º²>lé}K%YÂkuI`æ‘Yj(›jĞà 'ƒ@ĞÄÕ‡şJò°â5†,Š: Ç ¦o'@‡o)$ªH—D·!1V,«Á_U_éCŠ" ÌªAùámKnWBëÛ¦6ğ‰š>M½%'3¸®1Ñ0R“	ÖIº4›B'¼ç}^–‹=²>ò¶óo-+s3Ş£Z7ÇHgë‡Şz(G G/J”zatóW{¨£7?EÔ–Ô*Èj£0û%Ù ¼…ÑVSm‚÷_vá5•…®{·î/t~B8i‰–ÛJªK†KäöïŞrõ­WíÚ	ß¿­€úê;®¹rWAt}[’_ûÙ«ö|öê=W_¹ë@‰ı×\¹£n[Â¼ßöO_µûê«v¨ÛØ>¤—F
@@ -3959,7 +4130,7 @@ G£Ææ!'Ì‰§Z‰£Á$„¶€cCºqÒ,ZM’jÓmá^€öËŒÈ%ÿq]¯si7,»°İ*úæpT-Nñ}Ø€q*Ä  Êd’
 ×ÍKCmqŠıEË™w¡¹£ÓaVA`—±ÿ¶ê½jó0jmÄÑ}™HĞ$²#² (CŒ#B*‚:•Ş°J+u|%áI˜acT½XhSVÇ²4ŞzĞ¨/šô¿uA£„…ÚÛQLy=\\+ÖX©"´º€ıû¶a³oÄÒq¤”’ÜL	ÈZ÷—{6'İobß,f‚›H$Qu“ÿ	=µÁn
 endstream
 endobj
-15 0 obj
+20 0 obj
 << /Type /XObject /Subtype /Image /Width 420 /Height 240 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 13562 >>
 stream
 xœíY×%·uÿH.³ìØQ9ËK++±eŠ¢D‰”8Èçyh6›M²ÉæØÍYdSER"ÅIMYvÅ‰í8vÙ‰ì(¹Ê¯Èu~€ïlT¡{
@@ -4006,25 +4177,30 @@ eÊ:áI1à>váEvI'ÀKå§ÃŠaGşùÂßY·(Y×½ò;–Àz%<Ö}¦¬ƒU’uŸy¬sQ
 endstream
 endobj
 xref
-0 16
+0 21
 0000000000 65535 f 
 0000000009 00000 n 
 0000000058 00000 n 
-0000000121 00000 n 
-0000000362 00000 n 
-0000000603 00000 n 
-0000000700 00000 n 
-0000001571 00000 n 
-0000013044 00000 n 
-0000295649 00000 n 
-0000489305 00000 n 
-0000644566 00000 n 
-0000723622 00000 n 
-0000802568 00000 n 
-0000833726 00000 n 
-0000873260 00000 n 
+0000000133 00000 n 
+0000000230 00000 n 
+0000000332 00000 n 
+0000000585 00000 n 
+0000000839 00000 n 
+0000001093 00000 n 
+0000001347 00000 n 
+0000002218 00000 n 
+0000014224 00000 n 
+0000016811 00000 n 
+0000021740 00000 n 
+0000304346 00000 n 
+0000498003 00000 n 
+0000653264 00000 n 
+0000732320 00000 n 
+0000811266 00000 n 
+0000842424 00000 n 
+0000881958 00000 n 
 trailer
-<< /Size 16 /Root 1 0 R >>
+<< /Size 21 /Root 1 0 R >>
 startxref
-886994
+895692
 %%EOF
