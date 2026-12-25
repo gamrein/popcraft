@@ -1444,6 +1444,13 @@ pub struct CollisionFinding {
     pub message: String,
 }
 
+/// A normalized `[0..=1] x [0..=1]` (top-down UV) die-cut silhouette contour for a texture slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextureContour {
+    pub slot: String,
+    pub points_uv: Vec<Vec2>,
+}
+
 /// Pure-data PopCraft card document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
@@ -1452,6 +1459,8 @@ pub struct Document {
     pub mechanisms: Vec<Mechanism>,
     /// Self-contained Base64-encoded PNG textures embedded in `.popcraft` files.
     pub textures: Vec<EmbeddedTexture>,
+    /// Optional alpha-extracted die-cut silhouette contours keyed by texture slot.
+    pub contours: Vec<TextureContour>,
     pub next_id: u32,
 }
 
@@ -1462,8 +1471,27 @@ impl Document {
             card,
             mechanisms: Vec::new(),
             textures: Vec::new(),
+            contours: Vec::new(),
             next_id: 1,
         }
+    }
+
+    /// Inserts or replaces a normalized UV die-cut contour for `slot`.
+    pub fn set_contour(&mut self, slot: impl Into<String>, points_uv: Vec<Vec2>) {
+        let slot = slot.into();
+        if let Some(existing) = self.contours.iter_mut().find(|c| c.slot == slot) {
+            existing.points_uv = points_uv;
+        } else {
+            self.contours.push(TextureContour { slot, points_uv });
+        }
+    }
+
+    /// Returns the normalized UV die-cut contour for `slot`, if present.
+    pub fn contour_for(&self, slot: &str) -> Option<&[Vec2]> {
+        self.contours
+            .iter()
+            .find(|c| c.slot == slot)
+            .map(|c| c.points_uv.as_slice())
     }
 
     /// Creates a starter demo card showcasing a 180° parallel box stage, a nested roof tent
@@ -1657,30 +1685,125 @@ impl Document {
     }
 
     /// Generates the flat 2D cut-and-fold pattern piece for `m`, embedding glue-target
-    /// footprints of any child mechanisms mounted directly onto `m`'s top deck.
+    /// footprints of any child mechanisms mounted directly onto `m`'s top deck and applying
+    /// any alpha-extracted die-cut silhouette contours stored on the document.
     pub fn cut_piece_2d_with_targets(&self, m: &Mechanism) -> CutPiece2D {
         let tab_w = self.card.glue_tab_width_mm;
         let mut piece = m.cut_piece_2d(tab_w);
-        if let MechanismKind::ParallelBox {
-            y_min,
-            depth,
-            height,
-            ..
-        } = m.kind
-        {
-            // Center fold line M_top on the ParallelBox cut piece sits at x = tab_w + height + depth
-            let center_x = tab_w + height + depth;
-            for child in &self.mechanisms {
-                if child.parent == Some(m.id) {
-                    for mut gt in child.glue_targets_on_spread(tab_w) {
-                        for pt in &mut gt.quad {
-                            pt.x += center_x;
-                            pt.y -= y_min;
+        match m.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                depth,
+                height,
+                ..
+            } => {
+                // Center fold line M_top on the ParallelBox cut piece sits at x = tab_w + height + depth
+                let center_x = tab_w + height + depth;
+                for child in &self.mechanisms {
+                    if child.parent == Some(m.id) {
+                        for mut gt in child.glue_targets_on_spread(tab_w) {
+                            for pt in &mut gt.quad {
+                                pt.x += center_x;
+                                pt.y -= y_min;
+                            }
+                            piece.embedded_targets.push(gt);
                         }
-                        piece.embedded_targets.push(gt);
                     }
                 }
             }
+            MechanismKind::GableHouse {
+                y_min,
+                y_max,
+                width,
+                wall_height,
+                roof_height,
+                ..
+            } => {
+                if let Some(ref prefix) = m.texture_slot {
+                    let half_w = width * 0.5;
+                    let house_len = (y_max - y_min).max(1.0);
+                    let gy0 = house_len + 10.0;
+                    let total_h = wall_height + roof_height;
+                    let y_eave = gy0 + roof_height;
+                    let eave_v = roof_height / total_h.max(1.0);
+
+                    for (idx, suffix) in ["front", "back"].iter().enumerate() {
+                        let slot = format!("{prefix}_{suffix}");
+                        let Some(contour) = self.contour_for(&slot) else {
+                            continue;
+                        };
+                        if contour.len() < 4 {
+                            continue;
+                        }
+                        let gx = (idx as f64) * (width + 2.0 * tab_w + 12.0) + tab_w;
+                        let p_left_eave = Vec2::new(gx, y_eave);
+                        let p_right_eave = Vec2::new(gx + width, y_eave);
+                        let p_peak = Vec2::new(gx + half_w, gy0);
+
+                        // Remove the 2 generic straight diagonal roof-slope cut segments
+                        piece.segments.retain(|seg| {
+                            if seg.kind != LineKind::Cut {
+                                return true;
+                            }
+                            let is_right_slope = (seg.a.dist(p_right_eave) < 1e-4 && seg.b.dist(p_peak) < 1e-4)
+                                || (seg.b.dist(p_right_eave) < 1e-4 && seg.a.dist(p_peak) < 1e-4);
+                            let is_left_slope = (seg.a.dist(p_peak) < 1e-4 && seg.b.dist(p_left_eave) < 1e-4)
+                                || (seg.b.dist(p_peak) < 1e-4 && seg.a.dist(p_left_eave) < 1e-4);
+                            !(is_right_slope || is_left_slope)
+                        });
+
+                        // Extract upper silhouette arc (clockwise from left eave over roof & chimney to right eave)
+                        let arc = extract_upper_arc_mm(contour, gx, gy0, width, total_h, eave_v);
+                        if arc.len() >= 2 {
+                            let mut prev = p_left_eave;
+                            for pt in arc {
+                                if prev.dist(pt) > 0.2 {
+                                    piece.segments.push(Segment2D {
+                                        a: prev,
+                                        b: pt,
+                                        kind: LineKind::Cut,
+                                    });
+                                    prev = pt;
+                                }
+                            }
+                            if prev.dist(p_right_eave) > 0.2 {
+                                piece.segments.push(Segment2D {
+                                    a: prev,
+                                    b: p_right_eave,
+                                    kind: LineKind::Cut,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            MechanismKind::FloatingPlane { width, height, .. } => {
+                if let Some(ref slot) = m.texture_slot
+                    && let Some(contour) = self.contour_for(slot)
+                    && contour.len() >= 4
+                {
+                    // Replace upper silhouette cut segments (y < height - 1e-3) with exact die-cut contour
+                    piece.segments.retain(|seg| {
+                        seg.kind != LineKind::Cut
+                            || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
+                    });
+                    let n = contour.len();
+                    for i in 0..n {
+                        let a = contour[i];
+                        let b = contour[(i + 1) % n];
+                        let pa = Vec2::new(a.x * width, a.y * height);
+                        let pb = Vec2::new(b.x * width, b.y * height);
+                        if pa.y < height - 0.5 || pb.y < height - 0.5 {
+                            piece.segments.push(Segment2D {
+                                a: pa,
+                                b: pb,
+                                kind: LineKind::Cut,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         piece
     }
@@ -2128,6 +2251,77 @@ fn triangulate_uv(poly: &[(f64, f64)]) -> Vec<[(f64, f64); 3]> {
     tris
 }
 
+/// Extracts the upper roof/chimney silhouette arc from a closed UV contour loop,
+/// walking from the left eave (`u ~ 0, v ~ eave_v`) over the top to the right eave (`u ~ 1, v ~ eave_v`),
+/// mapped into millimeters inside `(gx, gy0, width, total_h)`.
+fn extract_upper_arc_mm(
+    contour: &[Vec2],
+    gx: f64,
+    gy0: f64,
+    width: f64,
+    total_h: f64,
+    eave_v: f64,
+) -> Vec<Vec2> {
+    let n = contour.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let left_target = Vec2::new(0.0, eave_v);
+    let right_target = Vec2::new(1.0, eave_v);
+
+    let mut idx_left = 0usize;
+    let mut best_l = f64::INFINITY;
+    let mut idx_right = 0usize;
+    let mut best_r = f64::INFINITY;
+
+    for (i, &p) in contour.iter().enumerate() {
+        let dl = p.dist(left_target) + if p.x > 0.55 { 10.0 } else { 0.0 };
+        if dl < best_l {
+            best_l = dl;
+            idx_left = i;
+        }
+        let dr = p.dist(right_target) + if p.x < 0.45 { 10.0 } else { 0.0 };
+        if dr < best_r {
+            best_r = dr;
+            idx_right = i;
+        }
+    }
+
+    if idx_left == idx_right {
+        return Vec::new();
+    }
+
+    // Collect both candidate arcs (forward and backward) and pick the one reaching higher (smaller v).
+    let mut fwd = Vec::new();
+    let mut cur = idx_left;
+    loop {
+        fwd.push(contour[cur]);
+        if cur == idx_right || fwd.len() > n {
+            break;
+        }
+        cur = (cur + 1) % n;
+    }
+
+    let mut bwd = Vec::new();
+    cur = idx_left;
+    loop {
+        bwd.push(contour[cur]);
+        if cur == idx_right || bwd.len() > n {
+            break;
+        }
+        cur = (cur + n - 1) % n;
+    }
+
+    let fwd_min_v = fwd.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let bwd_min_v = bwd.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let chosen = if fwd_min_v <= bwd_min_v { fwd } else { bwd };
+
+    chosen
+        .into_iter()
+        .map(|p| Vec2::new(gx + p.x * width, gy0 + p.y * total_h))
+        .collect()
+}
+
 /// Undo/Redo command engine mirroring FoldCraft's engine-first architecture.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -2433,5 +2627,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gable_house_applies_custom_die_cut_contour() {
+        let mut doc = Document::new("ContourTest", CardSpec::default());
+        let id = doc.add_mechanism(
+            "Haus",
+            Rgb::new(220, 200, 175),
+            MechanismKind::GableHouse {
+                y_min: 50.0,
+                y_max: 110.0,
+                width: 66.0,
+                wall_height: 36.0,
+                roof_height: 38.0,
+                eaves_overhang: 3.5,
+            },
+        );
+        doc.set_mechanism_texture(id, "house");
+        // Synthetic contour with a chimney peak at (0.68, 0.0)
+        doc.set_contour(
+            "house_front",
+            vec![
+                Vec2::new(0.0, 0.99),
+                Vec2::new(0.0, 0.50),
+                Vec2::new(0.50, 0.05),
+                Vec2::new(0.62, 0.14),
+                Vec2::new(0.62, 0.00),
+                Vec2::new(0.72, 0.00),
+                Vec2::new(0.72, 0.22),
+                Vec2::new(1.0, 0.50),
+                Vec2::new(1.0, 0.99),
+            ],
+        );
+        let piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[0]);
+        let cut_count = piece
+            .segments
+            .iter()
+            .filter(|s| s.kind == LineKind::Cut)
+            .count();
+        assert!(
+            cut_count > 22,
+            "expected custom die-cut contour segments to replace straight roof slopes (cut_count={cut_count})"
+        );
     }
 }
