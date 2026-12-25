@@ -106,6 +106,20 @@ pub fn serialize_project(doc: &Document) -> String {
                     m.id.0, parent_str, color_str, name_esc
                 );
             }
+            MechanismKind::GableHouse {
+                y_min,
+                y_max,
+                width,
+                wall_height,
+                roof_height,
+                eaves_overhang,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|gable_house|{y_min:.4},{y_max:.4},{width:.4},{wall_height:.4},{roof_height:.4},{eaves_overhang:.4}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
         }
         if let Some(ref slot) = m.texture_slot {
             let _ = writeln!(s, "mtex={}|{}", m.id.0, escape_field(slot));
@@ -228,6 +242,17 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                         y_min: nums[2],
                         y_max: nums[3],
                         height: nums[4],
+                    }
+                }
+                "gable_house" => {
+                    let nums = parse_f64_list(parts[5], 6)?;
+                    MechanismKind::GableHouse {
+                        y_min: nums[0],
+                        y_max: nums[1],
+                        width: nums[2],
+                        wall_height: nums[3],
+                        roof_height: nums[4],
+                        eaves_overhang: nums[5],
                     }
                 }
                 other => return Err(format!("Unbekannter Mechanismus-Typ: {other}")),
