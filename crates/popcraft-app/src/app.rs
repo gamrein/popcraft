@@ -34,6 +34,8 @@ struct ImportWizardState {
     base_style: BaseCardStyle,
     contour_epsilon_px: f64,
     show_raw_3d_model: bool,
+    raw_model_textures: Vec<TextureHandle>,
+    raw_model_textures_dirty: bool,
 }
 
 impl Default for ImportWizardState {
@@ -48,6 +50,8 @@ impl Default for ImportWizardState {
             base_style: BaseCardStyle::ModelTopDown,
             contour_epsilon_px: 2.2,
             show_raw_3d_model: false,
+            raw_model_textures: Vec::new(),
+            raw_model_textures_dirty: false,
         }
     }
 }
@@ -116,30 +120,57 @@ impl PopCraftApp {
     }
 
     fn sync_gpu_textures(&mut self, ctx: &egui::Context) {
-        if !self.textures_dirty {
-            return;
-        }
-        self.gpu_textures.clear();
-        for tex in &self.engine.doc.textures {
-            if let Ok(png_bytes) = base64_decode(&tex.png_base64)
-                && let Ok(mut img) = decode_image_bytes(&png_bytes)
-            {
-                if !self.engine.doc.cutouts_for(&tex.slot).is_empty() {
-                    punch_cutout_windows(&mut img, &self.engine.doc.cutouts, &tex.slot);
+        if self.textures_dirty {
+            self.gpu_textures.clear();
+            for tex in &self.engine.doc.textures {
+                if let Ok(png_bytes) = base64_decode(&tex.png_base64)
+                    && let Ok(mut img) = decode_image_bytes(&png_bytes)
+                {
+                    if !self.engine.doc.cutouts_for(&tex.slot).is_empty() {
+                        punch_cutout_windows(&mut img, &self.engine.doc.cutouts, &tex.slot);
+                    }
+                    let color_img = ColorImage::from_rgba_unmultiplied(
+                        [img.width as usize, img.height as usize],
+                        &img.rgba,
+                    );
+                    let handle = ctx.load_texture(
+                        format!("popcraft_tex_{}", tex.slot),
+                        color_img,
+                        TextureOptions::LINEAR,
+                    );
+                    self.gpu_textures.insert(tex.slot.clone(), handle);
                 }
-                let color_img = ColorImage::from_rgba_unmultiplied(
-                    [img.width as usize, img.height as usize],
-                    &img.rgba,
-                );
-                let handle = ctx.load_texture(
-                    format!("popcraft_tex_{}", tex.slot),
-                    color_img,
-                    TextureOptions::LINEAR,
-                );
-                self.gpu_textures.insert(tex.slot.clone(), handle);
             }
+            self.textures_dirty = false;
         }
-        self.textures_dirty = false;
+
+        if self.import_state.raw_model_textures_dirty {
+            let mut handles = Vec::new();
+            if let Some(model) = &self.import_state.model {
+                let primary = ColorImage::from_rgba_unmultiplied(
+                    [model.texture.width as usize, model.texture.height as usize],
+                    &model.texture.rgba,
+                );
+                handles.push(ctx.load_texture(
+                    "popcraft_raw_tex_0".to_string(),
+                    primary,
+                    TextureOptions::LINEAR,
+                ));
+                for (idx, extra) in model.extra_textures.iter().enumerate() {
+                    let img = ColorImage::from_rgba_unmultiplied(
+                        [extra.width as usize, extra.height as usize],
+                        &extra.rgba,
+                    );
+                    handles.push(ctx.load_texture(
+                        format!("popcraft_raw_tex_{}", idx + 1),
+                        img,
+                        TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            self.import_state.raw_model_textures = handles;
+            self.import_state.raw_model_textures_dirty = false;
+        }
     }
 
     fn next_color(&mut self) -> Rgb {
@@ -199,6 +230,8 @@ impl PopCraftApp {
                     self.textures_dirty = true;
                     self.import_state.model = None;
                     self.import_state.show_raw_3d_model = false;
+                    self.import_state.raw_model_textures.clear();
+                    self.import_state.raw_model_textures_dirty = false;
                     self.cutout_editor.selected_index = None;
                     self.cutout_editor.drag_target = None;
                     self.cutout_editor.drag_start_uv = None;
@@ -226,6 +259,7 @@ impl PopCraftApp {
                     self.import_state.source_name = stem;
                     self.import_state.yaw_quarters = 0;
                     self.import_state.swap_y_z = false;
+                    self.import_state.raw_model_textures_dirty = true;
                     self.rebake_imported_model();
                 }
                 Err(err) => self.status_msg = format!("3D-Importfehler: {err}"),
@@ -510,6 +544,8 @@ impl PopCraftApp {
                 } else if close_wizard {
                     self.import_state.model = None;
                     self.import_state.show_raw_3d_model = false;
+                    self.import_state.raw_model_textures.clear();
+                    self.import_state.raw_model_textures_dirty = false;
                 } else if rebake {
                     self.rebake_imported_model();
                 }
@@ -1152,7 +1188,16 @@ impl PopCraftApp {
         );
 
         let light = Vec3::new(0.45, 0.55, 0.70).normalized();
-        let mut tris_2d: Vec<(f64, [Pos2; 3], Color32)> = Vec::with_capacity(model.tris.len());
+        let has_gpu_tex = !self.import_state.raw_model_textures.is_empty();
+        struct RawTri2D {
+            depth: f64,
+            tex_idx: usize,
+            pts: [Pos2; 3],
+            uvs: [Pos2; 3],
+            shade_col: Color32,
+            fallback_col: Color32,
+        }
+        let mut tris_2d: Vec<RawTri2D> = Vec::with_capacity(model.tris.len());
         for tri in &model.tris {
             let v0 = to_world(transform_pt(tri.verts[0]));
             let v1 = to_world(transform_pt(tri.verts[1]));
@@ -1163,43 +1208,102 @@ impl PopCraftApp {
             let depth = (p0.2 + p1.2 + p2.2) / 3.0;
 
             let normal = (v1 - v0).cross(v2 - v0).normalized();
-            let shade = 0.55 + 0.45 * normal.dot(light).abs();
-            let uv_mid = (tri.uvs[0] + tri.uvs[1] + tri.uvs[2]) * (1.0 / 3.0);
-            let px = model.texture_at(tri.tex_idx).sample_uv(uv_mid);
-            let color = Color32::from_rgb(
-                (f64::from(px[0]) * shade).clamp(0.0, 255.0) as u8,
-                (f64::from(px[1]) * shade).clamp(0.0, 255.0) as u8,
-                (f64::from(px[2]) * shade).clamp(0.0, 255.0) as u8,
+            let shade = 0.58 + 0.42 * normal.dot(light).abs();
+            let s_byte = (shade * 255.0).clamp(0.0, 255.0) as u8;
+            let shade_col = Color32::from_rgb(s_byte, s_byte, s_byte);
+
+            let u_base = ((tri.uvs[0].x + tri.uvs[1].x + tri.uvs[2].x) / 3.0).floor();
+            let v_base = ((tri.uvs[0].y + tri.uvs[1].y + tri.uvs[2].y) / 3.0).floor();
+            let uv0 = Pos2::new(
+                (tri.uvs[0].x - u_base).clamp(0.0, 1.0) as f32,
+                (1.0 - (tri.uvs[0].y - v_base)).clamp(0.0, 1.0) as f32,
             );
-            tris_2d.push((
+            let uv1 = Pos2::new(
+                (tri.uvs[1].x - u_base).clamp(0.0, 1.0) as f32,
+                (1.0 - (tri.uvs[1].y - v_base)).clamp(0.0, 1.0) as f32,
+            );
+            let uv2 = Pos2::new(
+                (tri.uvs[2].x - u_base).clamp(0.0, 1.0) as f32,
+                (1.0 - (tri.uvs[2].y - v_base)).clamp(0.0, 1.0) as f32,
+            );
+
+            let fallback_col = if has_gpu_tex {
+                Color32::WHITE
+            } else {
+                let uv_mid = (tri.uvs[0] + tri.uvs[1] + tri.uvs[2]) * (1.0 / 3.0);
+                let px = model.texture_at(tri.tex_idx).sample_uv(uv_mid);
+                Color32::from_rgb(
+                    (f64::from(px[0]) * shade).clamp(0.0, 255.0) as u8,
+                    (f64::from(px[1]) * shade).clamp(0.0, 255.0) as u8,
+                    (f64::from(px[2]) * shade).clamp(0.0, 255.0) as u8,
+                )
+            };
+            tris_2d.push(RawTri2D {
                 depth,
-                [
+                tex_idx: tri.tex_idx,
+                pts: [
                     Pos2::new(p0.0 as f32, p0.1 as f32),
                     Pos2::new(p1.0 as f32, p1.1 as f32),
                     Pos2::new(p2.0 as f32, p2.1 as f32),
                 ],
-                color,
-            ));
+                uvs: [uv0, uv1, uv2],
+                shade_col,
+                fallback_col,
+            });
         }
 
         // Back-to-front Painter's sort (larger projected rz is closer to camera)
-        tris_2d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        tris_2d.sort_by(|a, b| a.depth.total_cmp(&b.depth));
 
-        let mut mesh = Mesh::default();
-        mesh.vertices.reserve(tris_2d.len() * 3);
-        mesh.indices.reserve(tris_2d.len() * 3);
-        for (_, pts, color) in tris_2d {
-            let base = mesh.vertices.len() as u32;
-            for pos in pts {
-                mesh.vertices.push(Vertex {
-                    pos,
-                    uv: Pos2::ZERO,
-                    color,
+        // Batch consecutive triangles with the same texture into a single textured GPU mesh
+        let mut active_tex: Option<usize> = None;
+        let mut active_mesh: Option<Mesh> = None;
+        for tri in tris_2d {
+            let tex_handle = if has_gpu_tex {
+                self.import_state
+                    .raw_model_textures
+                    .get(tri.tex_idx)
+                    .or_else(|| self.import_state.raw_model_textures.first())
+            } else {
+                None
+            };
+            let batch_key = tex_handle.map(|_| {
+                if tri.tex_idx < self.import_state.raw_model_textures.len() {
+                    tri.tex_idx
+                } else {
+                    0
+                }
+            });
+            if active_mesh.is_none() || active_tex != batch_key {
+                if let Some(finished) = active_mesh.take() {
+                    painter.add(Shape::mesh(finished));
+                }
+                active_tex = batch_key;
+                active_mesh = Some(match tex_handle {
+                    Some(handle) => Mesh::with_texture(handle.id()),
+                    None => Mesh::default(),
                 });
             }
-            mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            if let Some(mesh) = active_mesh.as_mut() {
+                let base = mesh.vertices.len() as u32;
+                let use_tex = tex_handle.is_some();
+                for k in 0..3 {
+                    mesh.vertices.push(Vertex {
+                        pos: tri.pts[k],
+                        uv: if use_tex { tri.uvs[k] } else { Pos2::ZERO },
+                        color: if use_tex {
+                            tri.shade_col
+                        } else {
+                            tri.fallback_col
+                        },
+                    });
+                }
+                mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            }
         }
-        painter.add(Shape::mesh(mesh));
+        if let Some(finished) = active_mesh {
+            painter.add(Shape::mesh(finished));
+        }
 
         let text_col = if self.dark_mode {
             Color32::from_rgb(229, 233, 240)
