@@ -32,6 +32,7 @@ struct ImportWizardState {
     swap_y_z: bool,
     base_style: BaseCardStyle,
     contour_epsilon_px: f64,
+    show_raw_3d_model: bool,
 }
 
 impl Default for ImportWizardState {
@@ -45,6 +46,7 @@ impl Default for ImportWizardState {
             swap_y_z: false,
             base_style: BaseCardStyle::ModelTopDown,
             contour_epsilon_px: 2.2,
+            show_raw_3d_model: false,
         }
     }
 }
@@ -179,6 +181,7 @@ impl PopCraftApp {
                     self.engine = CommandEngine::new(doc);
                     self.textures_dirty = true;
                     self.import_state.model = None;
+                    self.import_state.show_raw_3d_model = false;
                     self.status_msg = format!("Projekt geladen: {}", path.display());
                 }
                 Err(err) => self.status_msg = format!("Ladefehler: {err}"),
@@ -322,6 +325,20 @@ impl PopCraftApp {
                 ));
 
                 ui.horizontal(|ui| {
+                    ui.label("Ansicht:");
+                    ui.selectable_value(
+                        &mut self.import_state.show_raw_3d_model,
+                        false,
+                        "Pop-Up 3D",
+                    );
+                    ui.selectable_value(
+                        &mut self.import_state.show_raw_3d_model,
+                        true,
+                        "Original 3D-Modell",
+                    );
+                });
+
+                ui.horizontal(|ui| {
                     ui.label("Modus:");
                     if ui
                         .selectable_value(&mut self.import_state.mode, ImportModeChoice::Auto, "Auto")
@@ -442,6 +459,7 @@ impl PopCraftApp {
                     self.import_3d_model_dialog();
                 } else if close_wizard {
                     self.import_state.model = None;
+                    self.import_state.show_raw_3d_model = false;
                 } else if rebake {
                     self.rebake_imported_model();
                 }
@@ -773,6 +791,12 @@ impl PopCraftApp {
         let cx = f64::from(rect.center().x);
         let cy = f64::from(rect.center().y) + 12.0;
         let scale = (f64::from(rect.width().min(rect.height())) / 330.0).max(0.5);
+
+        if self.import_state.show_raw_3d_model && self.import_state.model.is_some() {
+            self.draw_raw_model_3d(&painter, rect, cx, cy, scale);
+            return;
+        }
+
         let polys = build_sorted_render_polys(
             &self.engine.doc,
             self.open_angle_deg,
@@ -851,6 +875,189 @@ impl PopCraftApp {
             rect.min + egui::vec2(12.0, 10.0),
             Align2::LEFT_TOP,
             format!("3D-Ansicht — {:.0}°", self.open_angle_deg),
+            FontId::proportional(14.0),
+            text_col,
+        );
+    }
+
+    fn draw_raw_model_3d(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        cx: f64,
+        cy: f64,
+        scale: f64,
+    ) {
+        let Some(ref model) = self.import_state.model else {
+            return;
+        };
+        if model.tris.is_empty() {
+            return;
+        }
+
+        let swap_yz = self.import_state.swap_y_z;
+        let turns = self.import_state.yaw_quarters % 4;
+        let transform_pt = |mut v: Vec3| -> Vec3 {
+            if swap_yz {
+                v = Vec3::new(v.x, v.z, -v.y);
+            }
+            match turns {
+                1 => Vec3::new(v.z, v.y, -v.x),
+                2 => Vec3::new(-v.x, v.y, -v.z),
+                3 => Vec3::new(-v.z, v.y, v.x),
+                _ => v,
+            }
+        };
+
+        let first = transform_pt(model.tris[0].verts[0]);
+        let mut bmin = first;
+        let mut bmax = first;
+        for tri in &model.tris {
+            for &raw_v in &tri.verts {
+                let v = transform_pt(raw_v);
+                bmin.x = bmin.x.min(v.x);
+                bmin.y = bmin.y.min(v.y);
+                bmin.z = bmin.z.min(v.z);
+                bmax.x = bmax.x.max(v.x);
+                bmax.y = bmax.y.max(v.y);
+                bmax.z = bmax.z.max(v.z);
+            }
+        }
+
+        let center = (bmin + bmax) * 0.5;
+        let size = bmax - bmin;
+        let max_dim = size.x.max(size.y).max(size.z).max(1e-6);
+        let fit_scale = 140.0 / max_dim;
+        let to_world = |v: Vec3| -> Vec3 {
+            Vec3::new(
+                (v.x - center.x) * fit_scale,
+                95.0 + (v.y - center.y) * fit_scale,
+                15.0 + (v.z - center.z) * fit_scale,
+            )
+        };
+
+        // Reference ground grid beneath the model + green "VORNE" (+Z) orientation arrow
+        let ground_y = 95.0 + (bmin.y - center.y) * fit_scale;
+        let grid_col = if self.dark_mode {
+            Color32::from_rgba_unmultiplied(148, 163, 184, 70)
+        } else {
+            Color32::from_rgba_unmultiplied(71, 85, 105, 80)
+        };
+        for step in -2..=2 {
+            let offset = f64::from(step) * 40.0;
+            let (ax, ay, _) = self
+                .camera
+                .project(Vec3::new(offset, ground_y, 15.0 - 80.0), cx, cy, scale);
+            let (bx, by, _) = self
+                .camera
+                .project(Vec3::new(offset, ground_y, 15.0 + 80.0), cx, cy, scale);
+            painter.line_segment(
+                [Pos2::new(ax as f32, ay as f32), Pos2::new(bx as f32, by as f32)],
+                Stroke::new(1.0, grid_col),
+            );
+            let (cx0, cy0, _) = self
+                .camera
+                .project(Vec3::new(-80.0, ground_y, 15.0 + offset), cx, cy, scale);
+            let (dx0, dy0, _) = self
+                .camera
+                .project(Vec3::new(80.0, ground_y, 15.0 + offset), cx, cy, scale);
+            painter.line_segment(
+                [Pos2::new(cx0 as f32, cy0 as f32), Pos2::new(dx0 as f32, dy0 as f32)],
+                Stroke::new(1.0, grid_col),
+            );
+        }
+
+        let arrow_col = Color32::from_rgb(74, 222, 128);
+        let (a0x, a0y, _) = self
+            .camera
+            .project(Vec3::new(0.0, ground_y, 15.0 + 55.0), cx, cy, scale);
+        let (a1x, a1y, _) = self
+            .camera
+            .project(Vec3::new(0.0, ground_y, 15.0 + 96.0), cx, cy, scale);
+        let (alx, aly, _) = self
+            .camera
+            .project(Vec3::new(-8.0, ground_y, 15.0 + 84.0), cx, cy, scale);
+        let (arx, ary, _) = self
+            .camera
+            .project(Vec3::new(8.0, ground_y, 15.0 + 84.0), cx, cy, scale);
+        let tip = Pos2::new(a1x as f32, a1y as f32);
+        painter.line_segment(
+            [Pos2::new(a0x as f32, a0y as f32), tip],
+            Stroke::new(2.0, arrow_col),
+        );
+        painter.line_segment([tip, Pos2::new(alx as f32, aly as f32)], Stroke::new(2.0, arrow_col));
+        painter.line_segment([tip, Pos2::new(arx as f32, ary as f32)], Stroke::new(2.0, arrow_col));
+        painter.text(
+            tip + egui::vec2(6.0, 2.0),
+            Align2::LEFT_TOP,
+            "VORNE",
+            FontId::proportional(11.0),
+            arrow_col,
+        );
+
+        let light = Vec3::new(0.45, 0.55, 0.70).normalized();
+        let mut tris_2d: Vec<(f64, [Pos2; 3], Color32)> = Vec::with_capacity(model.tris.len());
+        for tri in &model.tris {
+            let v0 = to_world(transform_pt(tri.verts[0]));
+            let v1 = to_world(transform_pt(tri.verts[1]));
+            let v2 = to_world(transform_pt(tri.verts[2]));
+            let p0 = self.camera.project(v0, cx, cy, scale);
+            let p1 = self.camera.project(v1, cx, cy, scale);
+            let p2 = self.camera.project(v2, cx, cy, scale);
+            let depth = (p0.2 + p1.2 + p2.2) / 3.0;
+
+            let normal = (v1 - v0).cross(v2 - v0).normalized();
+            let shade = 0.55 + 0.45 * normal.dot(light).abs();
+            let uv_mid = (tri.uvs[0] + tri.uvs[1] + tri.uvs[2]) * (1.0 / 3.0);
+            let px = model.texture_at(tri.tex_idx).sample_uv(uv_mid);
+            let color = Color32::from_rgb(
+                (f64::from(px[0]) * shade).clamp(0.0, 255.0) as u8,
+                (f64::from(px[1]) * shade).clamp(0.0, 255.0) as u8,
+                (f64::from(px[2]) * shade).clamp(0.0, 255.0) as u8,
+            );
+            tris_2d.push((
+                depth,
+                [
+                    Pos2::new(p0.0 as f32, p0.1 as f32),
+                    Pos2::new(p1.0 as f32, p1.1 as f32),
+                    Pos2::new(p2.0 as f32, p2.1 as f32),
+                ],
+                color,
+            ));
+        }
+
+        // Back-to-front Painter's sort (larger projected rz is closer to camera)
+        tris_2d.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut mesh = Mesh::default();
+        mesh.vertices.reserve(tris_2d.len() * 3);
+        mesh.indices.reserve(tris_2d.len() * 3);
+        for (_, pts, color) in tris_2d {
+            let base = mesh.vertices.len() as u32;
+            for pos in pts {
+                mesh.vertices.push(Vertex {
+                    pos,
+                    uv: Pos2::ZERO,
+                    color,
+                });
+            }
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        painter.add(Shape::mesh(mesh));
+
+        let text_col = if self.dark_mode {
+            Color32::from_rgb(229, 233, 240)
+        } else {
+            Color32::from_rgb(30, 41, 59)
+        };
+        painter.text(
+            rect.min + egui::vec2(12.0, 10.0),
+            Align2::LEFT_TOP,
+            format!(
+                "Original 3D-Modell: {} ({} Dreiecke) — Ziehen = Drehen, Mausrad = Zoom",
+                self.import_state.source_name,
+                model.tris.len()
+            ),
             FontId::proportional(14.0),
             text_col,
         );
