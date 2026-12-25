@@ -202,7 +202,7 @@ fn resolve_index(raw: isize, len: usize) -> Result<usize, IoError> {
     Ok(idx.cast_unsigned())
 }
 
-/// Cardinal orthographic view direction for baking a 3D model into pop-up panels.
+/// Cardinal and sloped-roof orthographic view directions for baking a 3D model into pop-up panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrthoView {
     FrontPosZ,
@@ -210,16 +210,23 @@ pub enum OrthoView {
     RightPosX,
     LeftNegX,
     TopPosY,
+    /// Perpendicular to the left roof slope (45° elevation from -X).
+    RoofLeft,
+    /// Perpendicular to the right roof slope (45° elevation from +X).
+    RoofRight,
 }
 
 impl OrthoView {
     fn project(self, p: Vec3) -> (f64, f64, f64) {
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
         match self {
             Self::FrontPosZ => (p.x, p.y, p.z),
             Self::BackNegZ => (-p.x, p.y, -p.z),
             Self::RightPosX => (-p.z, p.y, p.x),
             Self::LeftNegX => (p.z, p.y, -p.x),
             Self::TopPosY => (p.x, -p.z, p.y),
+            Self::RoofLeft => (p.z, (p.y + p.x) * inv_sqrt2, (p.y - p.x) * inv_sqrt2),
+            Self::RoofRight => (-p.z, (p.y - p.x) * inv_sqrt2, (p.y + p.x) * inv_sqrt2),
         }
     }
 }
