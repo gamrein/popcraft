@@ -364,6 +364,7 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
                 if let Some(val) = extra_args.get(i + 1) {
                     mode = match val.as_str() {
                         "slices" => AutoPopupMode::DepthSlices { layers },
+                        "cross" => AutoPopupMode::CrossSlices { layers },
                         "house" => AutoPopupMode::GableHouse,
                         _ => AutoPopupMode::Auto,
                     };
@@ -377,6 +378,8 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
                     layers = n.clamp(2, 5);
                     if matches!(mode, AutoPopupMode::DepthSlices { .. }) {
                         mode = AutoPopupMode::DepthSlices { layers };
+                    } else if matches!(mode, AutoPopupMode::CrossSlices { .. }) {
+                        mode = AutoPopupMode::CrossSlices { layers };
                     }
                     i += 1;
                 }
