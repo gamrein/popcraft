@@ -874,11 +874,15 @@ impl JsonParser<'_> {
             Some(b'{') => self.parse_obj(),
             Some(b'[') => self.parse_arr(),
             Some(b'"') => self.parse_str().map(JsonVal::Str),
-            Some(b't' | b'n') => {
+            Some(b't') if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") => {
                 self.pos += 4;
                 Ok(JsonVal::Other)
             }
-            Some(b'f') => {
+            Some(b'n') if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") => {
+                self.pos += 4;
+                Ok(JsonVal::Other)
+            }
+            Some(b'f') if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") => {
                 self.pos += 5;
                 Ok(JsonVal::Other)
             }

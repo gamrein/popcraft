@@ -297,8 +297,6 @@ pub fn solve_symmetric_vfold(
 
     // Solve m_y * A + m_z * B = C with m_y^2 + m_z^2 = 1
     let a = ca;
-    let b = sa * dir_r.z; // Wait: dir_r.z = u_r.z * sa = cos(theta/2) * sa, so B = dir_r.z!
-    let _ = b;
     let b_coeff = dir_r.z;
     let c_rhs = beta_rad.cos();
 
@@ -339,6 +337,9 @@ pub fn solve_symmetric_vfold(
 /// Closed-form spherical solution: find unit vector `m` satisfying
 /// `dot(m, g_l) = cos(beta_l)` and `dot(m, g_r) = cos(beta_r)` by decomposing `m` onto
 /// `{g_l, g_r, g_l x g_r}` and choosing the outward (`+Z`) branch.
+///
+/// Flat-foldable at `theta = 0` when the Kawasaki condition holds:
+/// `left_alpha_rad + left_beta_rad == right_alpha_rad + right_beta_rad`.
 pub fn solve_asymmetric_vfold(
     y_origin: f64,
     left_alpha_rad: f64,
@@ -364,14 +365,23 @@ pub fn solve_asymmetric_vfold(
     let g_dot = dir_l.dot(dir_r);
     let det = 1.0 - g_dot * g_dot;
 
-    let (center_dir, valid) = if det < 1e-10 || cross_len_sq < 1e-10 {
+    let (center_dir, valid) = if open_angle_rad.abs() <= 1e-4 {
+        // Direct closed-book solution in the Y-Z plane (avoids det -> 0 singularity when α_l ≈ α_r)
+        let sum_l = left_alpha_rad + left_beta_rad;
+        let sum_r = right_alpha_rad + right_beta_rad;
+        let flat_ok = (sum_l - sum_r).abs() <= 2.0_f64.to_radians();
+        let sum_avg = f64::midpoint(sum_l, sum_r);
+        let dir = Vec3::new(0.0, sum_avg.cos(), sum_avg.sin()).normalized();
+        (dir, flat_ok && dir.z >= -1e-6)
+    } else if det < 1e-10 || cross_len_sq < 1e-10 {
         (Vec3::Z, false)
     } else {
         let coef_l = (c_l - c_r * g_dot) / det;
         let coef_r = (c_r - c_l * g_dot) / det;
         let in_plane = dir_l * coef_l + dir_r * coef_r;
         let rem_sq = 1.0 - in_plane.len_sq();
-        let valid = rem_sq >= -1e-6;
+        let tol = (1e-6 / det.max(1e-4)).min(1e-3);
+        let solvable = rem_sq >= -tol;
         let normal_unit = cross_lr / cross_len_sq.sqrt();
         let normal_mag = rem_sq.max(0.0).sqrt();
         let cand_pos = in_plane + normal_unit * normal_mag;
@@ -380,8 +390,9 @@ pub fn solve_asymmetric_vfold(
             cand_pos
         } else {
             cand_neg
-        };
-        (chosen.normalized(), valid)
+        }
+        .normalized();
+        (chosen, solvable && chosen.z >= -1e-6)
     };
 
     VFoldState {
@@ -468,13 +479,14 @@ mod tests {
 
     #[test]
     fn asymmetric_vfold_preserves_both_hinge_angles() {
+        // Flat-foldable Kawasaki pair: alpha_l + beta_l = 95° == alpha_r + beta_r
         let alpha_l = 30.0_f64.to_radians();
         let alpha_r = 45.0_f64.to_radians();
-        let beta_l = 52.0_f64.to_radians();
-        let beta_r = 62.0_f64.to_radians();
+        let beta_l = 65.0_f64.to_radians();
+        let beta_r = 50.0_f64.to_radians();
         let len = 55.0;
 
-        for deg in (10..=180).step_by(10) {
+        for deg in [0, 1, 5, 10, 20, 45, 90, 135, 180] {
             let theta = f64::from(deg).to_radians();
             let s = solve_asymmetric_vfold(40.0, alpha_l, alpha_r, beta_l, beta_r, len, theta);
             assert!(s.valid, "failed at {deg} deg");
@@ -484,5 +496,17 @@ mod tests {
             assert!((g_r.dot(s.center_dir) - beta_r.cos()).abs() < 1e-6);
             assert!(s.center_dir.z > 0.0, "must pop outward at {deg} deg");
         }
+        let closed = solve_asymmetric_vfold(40.0, alpha_l, alpha_r, beta_l, beta_r, len, 0.0);
+        assert!(closed.center_dir.x.abs() < 1e-9);
+        let bad = solve_asymmetric_vfold(
+            40.0,
+            30.0_f64.to_radians(),
+            45.0_f64.to_radians(),
+            52.0_f64.to_radians(),
+            62.0_f64.to_radians(),
+            len,
+            0.0,
+        );
+        assert!(!bad.valid);
     }
 }

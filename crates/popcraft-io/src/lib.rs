@@ -623,10 +623,16 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         let py_top = p2_height_mm - pp.y - 14.0;
         let mirror_x = |x_mm: f64| -> f64 { (sheet_width_mm - x_mm) * MM_TO_PT };
 
+        let is_house_piece = doc
+            .mechanisms
+            .iter()
+            .find(|m| m.id == pp.piece.id)
+            .is_some_and(|m| matches!(m.kind, MechanismKind::GableHouse { .. }));
+
         // Fill mirrored panels: warm plaster/timber rafters for GableHouse interiors,
-        // or the horizontally mirrored real artwork for Tiefen-Kulisse / standalone slices.
+        // or the horizontally mirrored real artwork for all other mechanisms.
         for tp in &pp.piece.extra_textures {
-            let is_house_part = has_gable && !tp.slot.contains("slice");
+            let is_house_part = is_house_piece && !tp.slot.contains("slice");
             if is_house_part {
                 let is_roof = tp.slot.contains("roof");
                 if is_roof {
@@ -685,7 +691,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 _ => None,
             });
         if let Some((tx, ty, tw, th)) = pp.piece.texture_rect {
-            let drew_mirrored_img = if !has_gable
+            let drew_mirrored_img = if !is_house_piece
                 && let Some(ref slot) = pp.piece.texture_slot
                 && let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot)
             {
@@ -887,8 +893,8 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "5. Giebel & Innenraum einkleben",
-                "FRONT, RÜCK und INNENRAUM in der Mitte (BERG) falten. Laschen FL/FR vorne, RL/RR hinten".to_string(),
-                "und IL/IR mittig von innen sauber an WAND L und WAND R kleben.".to_string(),
+                "FRONT (TAL) & INNENRAUM (TAL) nach hinten, RÜCK (BERG) nach vorne falten. FL/FR vorne, RL/RR hinten".to_string(),
+                "und IL/IR mittig an WAND L/R kleben. WICHTIG: Dachschrägen NICHT an die Giebel kleben!".to_string(),
             ),
             (
                 "6. Auf Grundkarte kleben & Klapp-Test",
@@ -905,8 +911,8 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "2. Alle Falzlinien vorrillen",
-                "Rote Linien (Bergfalz in der Mitte der Quer-Ebenen) und blaue Talfalz-Linien an allen".to_string(),
-                "Klebelaschen (1L/1R..NL/NR sowie Seitenprofil L/R) mit Lineal und Falzbein anrillen.".to_string(),
+                "Blaue Talfalz-Linien in der Mitte der Quer-Ebenen sowie an allen Klebelaschen".to_string(),
+                "(1L/1R..NL/NR sowie Seitenprofil L/R) mit Lineal und Falzbein anrillen.".to_string(),
             ),
             (
                 "3. Quer-Ebenen & Seitenprofile schneiden",
@@ -915,7 +921,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "4. Quer-Ebenen (#1..#N) aufkleben",
-                "Mittelfalz jeder Quer-Ebene (rot) nach vorne knicken, untere Laschen (blau) nach hinten.".to_string(),
+                "Mittelfalz jeder Quer-Ebene (blau) nach hinten knicken (Tal), untere Laschen nach aussen (Tal).".to_string(),
                 format!("Von hinten nach vorne auf die Felder 1L/1R bis {slice_count}L/{slice_count}R der Grundkarte kleben."),
             ),
             (
@@ -948,7 +954,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "4. Haupt-Mechanismen auf Grundkarte",
-                "Box-Fold / Step-Fold: Mittlere 3 Falze nach oben (Berg), Laschen L/R nach aussen (Tal).".to_string(),
+                "Box-/Step-Fold: Traufen nach oben (Berg), Deck-Mittelfalz nach innen (Tal), Laschen L/R nach aussen (Tal).".to_string(),
                 "Von hinten nach vorne plan auf die zugehörigen Felder (z. B. 1L/1R) der Grundkarte kleben.".to_string(),
             ),
             (
@@ -971,7 +977,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "2. Falzlinien vorrillen",
-                "Alle roten (Bergfalz in der Mitte) und blauen (Talfalz an den Klebelaschen 1L/1R ..".to_string(),
+                "Alle blauen Talfalz-Linien (in der Mitte sowie an den Klebelaschen 1L/1R ..".to_string(),
                 format!("{slice_count}L/{slice_count}R) vor dem Ausschneiden mit Lineal und Falzbein leicht anrillen."),
             ),
             (
@@ -981,8 +987,8 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "4. Akkordeon-Vorfaltung",
-                "Pro Ebene: Mittelfalz (rot gestrichelt) nach vorne als Bergfalz knicken; die beiden unteren".to_string(),
-                "Klebelaschen (blau strichpunktiert) nach aussen/hinten als Talfalz umlegen.".to_string(),
+                "Pro Ebene: Mittelfalz (blau strichpunktiert) nach hinten als Talfalz knicken; die beiden unteren".to_string(),
+                "Klebelaschen (blau strichpunktiert) nach aussen als Talfalz umlegen.".to_string(),
             ),
             (
                 "5. Von hinten nach vorne einkleben",

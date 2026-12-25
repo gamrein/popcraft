@@ -383,9 +383,10 @@ fn bake_box_textures(
         ("right", sub, OrthoView::RightPosX, side_w, side_h),
         ("top", top_model, OrthoView::TopPosY, top_w, top_h),
     ] {
-        let img = render_ortho_view(src_model, view, iw, ih, 0.015, 4);
+        let mut img = render_ortho_view(src_model, view, iw, ih, 0.015, 0);
         let slot = format!("{prefix}_{suffix}");
         let contour = extract_alpha_contour(&img, 24, eps);
+        img.dilate_bleed(4);
         let solid = img.composite_on_rgb(CARDSTOCK_BG);
         doc.set_texture(&slot, encode_b64(&solid));
         if contour.len() >= 4 {
@@ -411,9 +412,10 @@ fn bake_tent_textures(
         (((f64::from(th) * slope_aspect).round() as u32).clamp(64, 420), th)
     };
     for (suffix, view) in [("left", OrthoView::RoofLeft), ("right", OrthoView::RoofRight)] {
-        let img = render_ortho_view(sub, view, sw, sh, 0.015, 4);
+        let mut img = render_ortho_view(sub, view, sw, sh, 0.015, 0);
         let slot = format!("{prefix}_{suffix}");
         let contour = extract_alpha_contour(&img, 24, eps);
+        img.dilate_bleed(4);
         let solid = img.composite_on_rgb(CARDSTOCK_BG);
         doc.set_texture(&slot, encode_b64(&solid));
         if contour.len() >= 4 {
@@ -423,8 +425,9 @@ fn bake_tent_textures(
 }
 
 fn bake_vfold_texture(doc: &mut Document, sub: &TexturedModel, slot: &str, eps: f64) {
-    let img = render_ortho_view(sub, OrthoView::FrontPosZ, 360, 360, 0.015, 4);
+    let mut img = render_ortho_view(sub, OrthoView::FrontPosZ, 360, 360, 0.015, 0);
     let contour = extract_alpha_contour(&img, 24, eps);
+    img.dilate_bleed(4);
     let solid = img.composite_on_rgb(CARDSTOCK_BG);
     doc.set_texture(slot, encode_b64(&solid));
     if contour.len() >= 4 {

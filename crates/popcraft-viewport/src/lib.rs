@@ -284,10 +284,16 @@ pub fn render_3d_preview_svg(
         s,
         r##"  <rect width="100%" height="100%" fill="#1e2430"/>"##
     );
+    let escaped_title = doc
+        .title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;");
     let _ = writeln!(
         s,
-        r##"  <text x="18" y="28" font-family="sans-serif" font-size="14" font-weight="600" fill="#e5e9f0">{} — Öffnungswinkel: {:.0}°</text>"##,
-        doc.title, open_angle_deg
+        r##"  <text x="18" y="28" font-family="sans-serif" font-size="14" font-weight="600" fill="#e5e9f0">{escaped_title} — Öffnungswinkel: {open_angle_deg:.0}°</text>"##
     );
 
     let cx = width * 0.5;

@@ -643,7 +643,7 @@ impl Mechanism {
                 let roof_west_col = Rgb::new(196, 46, 40);
                 let roof_east_col = Rgb::new(174, 38, 34);
 
-                // 1. Left & Right side walls (lower eaves walls)
+                // 1. Left & Right side walls (lower eaves walls; match OrthoView LeftNegX/RightPosX u)
                 panels.push(Panel3D {
                     vertices: vec![
                         west_front_base,
@@ -657,10 +657,10 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                     texture_slot: slot_for("left"),
                     uvs: vec![
-                        Vec2::new(0.0, 1.0),
                         Vec2::new(1.0, 1.0),
-                        Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 1.0),
                         Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 0.0),
                     ],
                 });
                 panels.push(Panel3D {
@@ -676,10 +676,10 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                     texture_slot: slot_for("right"),
                     uvs: vec![
-                        Vec2::new(1.0, 1.0),
                         Vec2::new(0.0, 1.0),
-                        Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 1.0),
                         Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 0.0),
                     ],
                 });
 
@@ -784,10 +784,10 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                     texture_slot: slot_for("roof_l"),
                     uvs: vec![
-                        Vec2::new(0.0, 1.0),
                         Vec2::new(1.0, 1.0),
-                        Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 1.0),
                         Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 0.0),
                     ],
                 });
                 panels.push(Panel3D {
@@ -803,10 +803,10 @@ impl Mechanism {
                     mechanism_id: Some(self.id),
                     texture_slot: slot_for("roof_r"),
                     uvs: vec![
-                        Vec2::new(1.0, 1.0),
                         Vec2::new(0.0, 1.0),
-                        Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 1.0),
                         Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 0.0),
                     ],
                 });
 
@@ -912,7 +912,7 @@ impl Mechanism {
                 // Internal fold lines
                 segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, h), kind: LineKind::Valley });
                 segments.push(Segment2D { a: Vec2::new(x2, 0.0), b: Vec2::new(x2, h), kind: LineKind::Mountain });
-                segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, h), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, h), kind: LineKind::Valley });
                 segments.push(Segment2D { a: Vec2::new(x4, 0.0), b: Vec2::new(x4, h), kind: LineKind::Mountain });
                 segments.push(Segment2D { a: Vec2::new(x5, 0.0), b: Vec2::new(x5, h), kind: LineKind::Valley });
 
@@ -1060,16 +1060,16 @@ impl Mechanism {
                 let right_end = Vec2::new(tab_w + 2.0 * length * sb, length * cb);
                 let center_end = Vec2::new(apex.x, length);
 
-                // Glue tab outer corners perpendicular to each glue edge
+                // Glue tab outer corners perpendicular (outward) to each glue edge
                 let l_dir = (left_end - apex).normalized();
                 let l_n = Vec2::new(-l_dir.y, l_dir.x);
-                let lt0 = apex - l_n * tab_w;
-                let lt1 = left_end - l_n * tab_w;
+                let lt0 = apex + l_n * tab_w;
+                let lt1 = left_end + l_n * tab_w;
 
                 let r_dir = (right_end - apex).normalized();
                 let r_n = Vec2::new(r_dir.y, -r_dir.x);
-                let rt0 = apex - r_n * tab_w;
-                let rt1 = right_end - r_n * tab_w;
+                let rt0 = apex + r_n * tab_w;
+                let rt1 = right_end + r_n * tab_w;
 
                 let pts = [apex, left_end, center_end, right_end, lt0, lt1, rt0, rt1];
                 let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
@@ -1105,6 +1105,9 @@ impl Mechanism {
                 annotations.push(((lt0s + lt1s + a + le) * 0.25, format!("{}L", self.id.0)));
                 annotations.push(((rt0s + rt1s + a + re) * 0.25, format!("{}R", self.id.0)));
 
+                let tab_col = Rgb::new(244, 238, 224);
+                let glue_tab_fills = vec![([a, lt0s, lt1s, le], tab_col), ([a, rt0s, rt1s, re], tab_col)];
+
                 let tex_rect = self
                     .texture_slot
                     .as_ref()
@@ -1122,7 +1125,7 @@ impl Mechanism {
                     texture_slot: self.texture_slot.clone(),
                     texture_rect: tex_rect,
                     extra_textures: Vec::new(),
-                    glue_tab_fills: Vec::new(),
+                    glue_tab_fills,
                 }
             }
             MechanismKind::AsymmetricVFold {
@@ -1131,8 +1134,8 @@ impl Mechanism {
                 length,
                 ..
             } => {
-                let bl = beta_l_deg.to_radians().clamp(0.1, 1.45);
-                let br = beta_r_deg.to_radians().clamp(0.1, 1.45);
+                let bl = beta_l_deg.to_radians().clamp(0.05, 1.52);
+                let br = beta_r_deg.to_radians().clamp(0.05, 1.52);
                 let apex = Vec2::new(0.0, 0.0);
                 let left_end = Vec2::new(-length * bl.sin(), length * bl.cos());
                 let right_end = Vec2::new(length * br.sin(), length * br.cos());
@@ -1140,13 +1143,13 @@ impl Mechanism {
 
                 let l_dir = (left_end - apex).normalized();
                 let l_n = Vec2::new(-l_dir.y, l_dir.x);
-                let lt0 = apex - l_n * tab_w;
-                let lt1 = left_end - l_n * tab_w;
+                let lt0 = apex + l_n * tab_w;
+                let lt1 = left_end + l_n * tab_w;
 
                 let r_dir = (right_end - apex).normalized();
                 let r_n = Vec2::new(r_dir.y, -r_dir.x);
-                let rt0 = apex - r_n * tab_w;
-                let rt1 = right_end - r_n * tab_w;
+                let rt0 = apex + r_n * tab_w;
+                let rt1 = right_end + r_n * tab_w;
 
                 let pts = [apex, left_end, center_end, right_end, lt0, lt1, rt0, rt1];
                 let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
@@ -1180,6 +1183,9 @@ impl Mechanism {
                 annotations.push(((lt0s + lt1s + a + le) * 0.25, format!("{}L", self.id.0)));
                 annotations.push(((rt0s + rt1s + a + re) * 0.25, format!("{}R", self.id.0)));
 
+                let tab_col = Rgb::new(244, 238, 224);
+                let glue_tab_fills = vec![([a, lt0s, lt1s, le], tab_col), ([a, rt0s, rt1s, re], tab_col)];
+
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
@@ -1192,7 +1198,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures: Vec::new(),
-                    glue_tab_fills: Vec::new(),
+                    glue_tab_fills,
                 }
             }
             MechanismKind::FloatingPlane {
@@ -1221,21 +1227,41 @@ impl Mechanism {
                     });
                 }
 
-                // Center mountain fold across the facade
+                // Center valley fold across the facade (folds toward +Y when closing, face-to-face)
                 segments.push(Segment2D {
                     a: Vec2::new(half_w, 0.0),
                     b: Vec2::new(half_w, height),
-                    kind: LineKind::Mountain,
+                    kind: LineKind::Valley,
                 });
 
-                // Bottom glue flaps (split at center fold for clean book folding)
-                segments.push(Segment2D { a: Vec2::new(0.0, height), b: Vec2::new(0.0, total_h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(0.0, total_h), b: Vec2::new(width, total_h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(width, total_h), b: Vec2::new(width, height), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(half_w, height), b: Vec2::new(half_w, total_h), kind: LineKind::Cut });
-
-                annotations.push((Vec2::new(half_w * 0.5, height + tab_w * 0.5), format!("{}L", self.id.0)));
-                annotations.push((Vec2::new(half_w * 1.5, height + tab_w * 0.5), format!("{}R", self.id.0)));
+                // Bottom glue flaps clipped to real base contact width (split at center fold)
+                let (mut base_u_min, mut base_u_max) = (1.0_f64, 0.0_f64);
+                for &(u, v) in &poly {
+                    if v.abs() < 1e-6 {
+                        base_u_min = base_u_min.min(u);
+                        base_u_max = base_u_max.max(u);
+                    }
+                }
+                let flap_left = if base_u_max > base_u_min {
+                    base_u_min * width
+                } else {
+                    0.0
+                };
+                let flap_right = if base_u_max > base_u_min {
+                    base_u_max * width
+                } else {
+                    width
+                };
+                segments.push(Segment2D { a: Vec2::new(flap_left, height), b: Vec2::new(flap_left, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(flap_left, total_h), b: Vec2::new(flap_right, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(flap_right, total_h), b: Vec2::new(flap_right, height), kind: LineKind::Cut });
+                if half_w > flap_left + 1e-3 && half_w < flap_right - 1e-3 {
+                    segments.push(Segment2D { a: Vec2::new(half_w, height), b: Vec2::new(half_w, total_h), kind: LineKind::Cut });
+                    annotations.push((Vec2::new(f64::midpoint(flap_left, half_w), height + tab_w * 0.5), format!("{}L", self.id.0)));
+                    annotations.push((Vec2::new(f64::midpoint(half_w, flap_right), height + tab_w * 0.5), format!("{}R", self.id.0)));
+                } else {
+                    annotations.push((Vec2::new(f64::midpoint(flap_left, flap_right), height + tab_w * 0.5), format!("{}", self.id.0)));
+                }
 
                 CutPiece2D {
                     id: self.id,
@@ -1329,11 +1355,11 @@ impl Mechanism {
                 annotations.push((Vec2::new(x4, 4.0), "BERG".to_string()));
                 annotations.push((Vec2::new(x5, 4.0), "TAL".to_string()));
 
-                // Gable-to-wall glue hints at front (y=0) and back (y=house_len) of Wand L / Wand R
-                annotations.push((Vec2::new(f64::midpoint(x1, x2), 9.0), "FL".to_string()));
-                annotations.push((Vec2::new(f64::midpoint(x1, x2), house_len - 5.0), "RL".to_string()));
-                annotations.push((Vec2::new(f64::midpoint(x4, x5), 9.0), "FR".to_string()));
-                annotations.push((Vec2::new(f64::midpoint(x4, x5), house_len - 5.0), "RR".to_string()));
+                // Gable-to-wall glue hints: rot_quarters = 1/3 places BACK at y=0 and FRONT at y=house_len
+                annotations.push((Vec2::new(f64::midpoint(x1, x2), 9.0), "RL".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x1, x2), house_len - 5.0), "FL".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x4, x5), 9.0), "RR".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x4, x5), house_len - 5.0), "FR".to_string()));
 
                 // Row 2: Front & Back Gable facades (with side glue tabs connecting to Wall L/R)
                 let gap = 10.0;
@@ -1402,10 +1428,12 @@ impl Mechanism {
                 }
 
                 let gable_specs = [
-                    ("front", "FRONT", "FL", "FR"),
-                    ("back", "RÜCK", "RL", "RR"),
+                    ("front", "FRONT", "FL", "FR", LineKind::Valley, "TAL"),
+                    ("back", "RÜCK", "RL", "RR", LineKind::Mountain, "BERG"),
                 ];
-                for (idx, (suffix, title, tab_l, tab_r)) in gable_specs.iter().enumerate() {
+                for (idx, (suffix, title, tab_l, tab_r, center_kind, center_lbl)) in
+                    gable_specs.iter().enumerate()
+                {
                     let gx = (idx as f64) * (width + 2.0 * tab_w + 12.0) + tab_w;
                     let y_eave = gy0 + roof_height;
                     let y_bot = gy0 + total_h;
@@ -1415,8 +1443,8 @@ impl Mechanism {
                     segments.push(Segment2D { a: Vec2::new(gx + width, y_eave), b: Vec2::new(gx + half_w, gy0), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx, y_eave), b: Vec2::new(gx, y_bot), kind: LineKind::Mountain });
-                    // Center vertical fold (accordion mountain fold)
-                    segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx + half_w, y_bot), kind: LineKind::Mountain });
+                    // Center vertical fold (FRONT folds inward as Valley; RÜCK viewed from +Y is Mountain)
+                    segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx + half_w, y_bot), kind: *center_kind });
                     // Left & right side glue tabs (glue onto inside of SideWall L/R)
                     segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_eave), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_eave), b: Vec2::new(gx - tab_w, y_bot), kind: LineKind::Cut });
@@ -1447,7 +1475,7 @@ impl Mechanism {
                     let tab_mid_y = f64::midpoint(y_eave, y_bot);
                     annotations.push((Vec2::new(gx - tab_w * 0.5, tab_mid_y), (*tab_l).to_string()));
                     annotations.push((Vec2::new(gx + width + tab_w * 0.5, tab_mid_y), (*tab_r).to_string()));
-                    annotations.push((Vec2::new(gx + half_w, gy0 + 4.5), format!("{title} (BERG)")));
+                    annotations.push((Vec2::new(gx + half_w, gy0 + 4.5), format!("{title} ({center_lbl})")));
 
                     if let Some(ref prefix) = self.texture_slot {
                         extra_textures.push(TexturePlacement2D {
@@ -1472,9 +1500,9 @@ impl Mechanism {
                     segments.push(Segment2D { a: Vec2::new(ix + width + tab_w, iy0), b: Vec2::new(ix + width + tab_w, iy_bot), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(ix + width + tab_w, iy_bot), b: Vec2::new(ix - tab_w, iy_bot), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(ix - tab_w, iy_bot), b: Vec2::new(ix - tab_w, iy0), kind: LineKind::Cut });
-                    // Left, center, right Mountain folds
+                    // Left & right Mountain folds, center Valley fold (folds toward +Y)
                     segments.push(Segment2D { a: Vec2::new(ix, iy0), b: Vec2::new(ix, iy_bot), kind: LineKind::Mountain });
-                    segments.push(Segment2D { a: Vec2::new(ix + half_w, iy0), b: Vec2::new(ix + half_w, iy_bot), kind: LineKind::Mountain });
+                    segments.push(Segment2D { a: Vec2::new(ix + half_w, iy0), b: Vec2::new(ix + half_w, iy_bot), kind: LineKind::Valley });
                     segments.push(Segment2D { a: Vec2::new(ix + width, iy0), b: Vec2::new(ix + width, iy_bot), kind: LineKind::Mountain });
 
                     glue_tab_fills.push((
@@ -1499,7 +1527,7 @@ impl Mechanism {
                     let iy_mid = f64::midpoint(iy0, iy_bot);
                     annotations.push((Vec2::new(ix - tab_w * 0.5, iy_mid), "IL".to_string()));
                     annotations.push((Vec2::new(ix + width + tab_w * 0.5, iy_mid), "IR".to_string()));
-                    annotations.push((Vec2::new(ix + half_w, iy0 + 4.5), "INNENRAUM (BERG)".to_string()));
+                    annotations.push((Vec2::new(ix + half_w, iy0 + 4.5), "INNENRAUM (TAL)".to_string()));
                     extra_textures.push(TexturePlacement2D {
                         slot: format!("{prefix}_interior"),
                         x: ix,
@@ -1605,9 +1633,9 @@ impl Mechanism {
                 let r_end = Vec2::new(sa * length, y_origin + ca * length);
 
                 let l_dir = (l_end - p0).normalized();
-                let l_n = Vec2::new(l_dir.y, -l_dir.x); // outward from apex
+                let l_n = Vec2::new(-l_dir.y, l_dir.x); // outward (-X side of left edge)
                 let r_dir = (r_end - p0).normalized();
-                let r_n = Vec2::new(-r_dir.y, r_dir.x);
+                let r_n = Vec2::new(r_dir.y, -r_dir.x); // outward (+X side of right edge)
 
                 vec![
                     GlueTarget2D {
@@ -1638,9 +1666,9 @@ impl Mechanism {
                 let r_end = Vec2::new(sar * length, y_origin + car * length);
 
                 let l_dir = (l_end - p0).normalized();
-                let l_n = Vec2::new(l_dir.y, -l_dir.x);
+                let l_n = Vec2::new(-l_dir.y, l_dir.x); // outward (-X side of left edge)
                 let r_dir = (r_end - p0).normalized();
-                let r_n = Vec2::new(-r_dir.y, r_dir.x);
+                let r_n = Vec2::new(r_dir.y, -r_dir.x); // outward (+X side of right edge)
 
                 vec![
                     GlueTarget2D {
@@ -2096,19 +2124,20 @@ impl Document {
         let mut piece = m.cut_piece_2d(tab_w);
         match m.kind {
             MechanismKind::ParallelBox {
-                y_min,
+                y_max,
                 depth,
                 height,
                 ..
             } => {
-                // Center fold line M_top on the ParallelBox cut piece sits at x = tab_w + height + depth
+                // Center fold line M_top on the ParallelBox cut piece sits at x = tab_w + height + depth.
+                // Strip Y runs top-down from BACK (y_max -> 0) to FRONT (y_min -> h), matching TopPosY.
                 let center_x = tab_w + height + depth;
                 for child in &self.mechanisms {
                     if child.parent == Some(m.id) {
                         for mut gt in child.glue_targets_on_spread(tab_w) {
                             for pt in &mut gt.quad {
                                 pt.x += center_x;
-                                pt.y -= y_min;
+                                pt.y = y_max - pt.y;
                             }
                             piece.embedded_targets.push(gt);
                         }
@@ -2318,6 +2347,87 @@ impl Document {
         let eps = 0.05;
 
         for m in &self.mechanisms {
+            let pz = self.parent_z_offset(m.id);
+            // Validate parent relationship (must exist, be ParallelBox, no self-reference or cycles)
+            if let Some(pid) = m.parent {
+                if pid == m.id {
+                    issues.push(ValidationIssue {
+                        mechanism_id: m.id,
+                        severity: Severity::Error,
+                        message: format!("{}: darf nicht sich selbst als Elternelement haben.", m.name),
+                    });
+                } else {
+                    match self.mechanisms.iter().find(|p| p.id == pid) {
+                        None => issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: referenziertes Elternelement #{} existiert nicht.", m.name, pid.0),
+                        }),
+                        Some(parent) => {
+                            if let MechanismKind::ParallelBox {
+                                y_min: py_min,
+                                y_max: py_max,
+                                depth: p_depth,
+                                ..
+                            } = parent.kind
+                            {
+                                // Ensure child footprint sits on the parent's top deck
+                                let (cy_min, cy_max, c_half_x) = match m.kind {
+                                    MechanismKind::ParallelBox { y_min, y_max, depth, .. } => (y_min, y_max, depth),
+                                    MechanismKind::ParallelTent { y_min, y_max, base_offset, .. } => (y_min, y_max, base_offset),
+                                    MechanismKind::FloatingPlane { y_origin, width, .. } => (y_origin, y_origin, width * 0.5),
+                                    MechanismKind::SideWall { y_min, y_max, x_offset, .. } => (y_min, y_max, x_offset),
+                                    MechanismKind::VFold { y_origin, alpha_deg, length, .. } => {
+                                        let (sa, ca) = alpha_deg.to_radians().sin_cos();
+                                        (y_origin, y_origin + length * ca.max(0.0), length * sa.abs())
+                                    }
+                                    MechanismKind::AsymmetricVFold { y_origin, alpha_l_deg, alpha_r_deg, length, .. } => {
+                                        let (sal, cal) = alpha_l_deg.to_radians().sin_cos();
+                                        let (sar, car) = alpha_r_deg.to_radians().sin_cos();
+                                        (y_origin, y_origin + length * cal.max(car).max(0.0), length * sal.abs().max(sar.abs()))
+                                    }
+                                    MechanismKind::GableHouse { y_min, y_max, width, .. } => (y_min, y_max, width * 0.5),
+                                };
+                                if cy_min < py_min - eps || cy_max > py_max + eps || c_half_x > p_depth + eps {
+                                    issues.push(ValidationIssue {
+                                        mechanism_id: m.id,
+                                        severity: Severity::Warning,
+                                        message: format!(
+                                            "{}: ragt über das Oberdeck von '{}' hinaus.",
+                                            m.name, parent.name
+                                        ),
+                                    });
+                                }
+                            } else {
+                                issues.push(ValidationIssue {
+                                    mechanism_id: m.id,
+                                    severity: Severity::Error,
+                                    message: format!(
+                                        "{}: Elternelement '{}' muss eine Parallel-Box sein.",
+                                        m.name, parent.name
+                                    ),
+                                });
+                            }
+                            // Detect cycles
+                            let mut seen = vec![m.id];
+                            let mut cur = Some(pid);
+                            while let Some(cid) = cur {
+                                if seen.contains(&cid) {
+                                    issues.push(ValidationIssue {
+                                        mechanism_id: m.id,
+                                        severity: Severity::Error,
+                                        message: format!("{}: Zyklus in Eltern-Kind-Kette erkannt.", m.name),
+                                    });
+                                    break;
+                                }
+                                seen.push(cid);
+                                cur = self.mechanisms.iter().find(|p| p.id == cid).and_then(|p| p.parent);
+                            }
+                        }
+                    }
+                }
+            }
+
             match m.kind {
                 MechanismKind::ParallelBox {
                     y_min,
@@ -2325,21 +2435,28 @@ impl Document {
                     depth,
                     height,
                 } => {
-                    if y_max <= y_min {
+                    if !y_min.is_finite()
+                        || !y_max.is_finite()
+                        || !depth.is_finite()
+                        || !height.is_finite()
+                        || y_max <= y_min
+                        || depth <= 0.0
+                        || height <= 0.0
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
-                            message: format!("{}: y_max muss größer als y_min sein.", m.name),
+                            message: format!("{}: y_max > y_min sowie Tiefe/Höhe > 0 erforderlich.", m.name),
                         });
                     }
-                    if depth + height > w + eps {
+                    if pz + depth + height > w + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
                             message: format!(
                                 "{}: Überstand im zugeklappten Zustand ({:.1} mm > Kartenbreite {:.1} mm).",
                                 m.name,
-                                depth + height,
+                                pz + depth + height,
                                 w
                             ),
                         });
@@ -2358,11 +2475,18 @@ impl Document {
                     base_offset,
                     panel_len,
                 } => {
-                    if y_max <= y_min {
+                    if !y_min.is_finite()
+                        || !y_max.is_finite()
+                        || !base_offset.is_finite()
+                        || !panel_len.is_finite()
+                        || y_max <= y_min
+                        || base_offset <= 0.0
+                        || panel_len <= 0.0
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
-                            message: format!("{}: y_max muss größer als y_min sein.", m.name),
+                            message: format!("{}: y_max > y_min sowie base_offset/panel_len > 0 erforderlich.", m.name),
                         });
                     }
                     if panel_len + eps < base_offset {
@@ -2375,14 +2499,14 @@ impl Document {
                             ),
                         });
                     }
-                    if base_offset + panel_len > w + eps {
+                    if pz + base_offset + panel_len > w + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
                             message: format!(
                                 "{}: Überstand zugeklappt ({:.1} mm > {:.1} mm).",
                                 m.name,
-                                base_offset + panel_len,
+                                pz + base_offset + panel_len,
                                 w
                             ),
                         });
@@ -2401,7 +2525,25 @@ impl Document {
                     beta_deg,
                     length,
                 } => {
-                    if beta_deg < alpha_deg - eps {
+                    if !y_origin.is_finite()
+                        || !alpha_deg.is_finite()
+                        || !beta_deg.is_finite()
+                        || !length.is_finite()
+                        || length <= 0.0
+                        || alpha_deg <= 0.0
+                        || alpha_deg >= 90.0
+                        || beta_deg <= 0.0
+                        || beta_deg >= 90.0
+                    {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: V-Fold braucht length > 0 und Winkel in (0°, 90°).",
+                                m.name
+                            ),
+                        });
+                    } else if beta_deg < alpha_deg - eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
@@ -2419,7 +2561,7 @@ impl Document {
                         length,
                         0.0,
                     );
-                    if closed.center_fold_end.z > w + eps
+                    if pz + closed.center_fold_end.z > w + eps
                         || closed.center_fold_end.y > h + eps
                         || closed.center_fold_end.y < -eps
                         || closed.left_glue_end.y > h + eps
@@ -2443,7 +2585,32 @@ impl Document {
                     beta_r_deg,
                     length,
                 } => {
-                    let check = solve_asymmetric_vfold(
+                    if !y_origin.is_finite()
+                        || !alpha_l_deg.is_finite()
+                        || !alpha_r_deg.is_finite()
+                        || !beta_l_deg.is_finite()
+                        || !beta_r_deg.is_finite()
+                        || !length.is_finite()
+                        || length <= 0.0
+                        || alpha_l_deg <= 0.0
+                        || alpha_l_deg >= 90.0
+                        || alpha_r_deg <= 0.0
+                        || alpha_r_deg >= 90.0
+                        || beta_l_deg <= 0.0
+                        || beta_l_deg >= 90.0
+                        || beta_r_deg <= 0.0
+                        || beta_r_deg >= 90.0
+                    {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: Asymm. V-Fold braucht length > 0 und Winkel in (0°, 90°).",
+                                m.name
+                            ),
+                        });
+                    }
+                    let check_open = solve_asymmetric_vfold(
                         y_origin,
                         alpha_l_deg.to_radians(),
                         alpha_r_deg.to_radians(),
@@ -2452,7 +2619,7 @@ impl Document {
                         length,
                         std::f64::consts::PI,
                     );
-                    if !check.valid {
+                    if !check_open.valid {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
@@ -2462,12 +2629,36 @@ impl Document {
                             ),
                         });
                     }
-                    if y_origin < -eps || y_origin + length > h + eps || length > w + eps {
+                    let check_closed = solve_asymmetric_vfold(
+                        y_origin,
+                        alpha_l_deg.to_radians(),
+                        alpha_r_deg.to_radians(),
+                        beta_l_deg.to_radians(),
+                        beta_r_deg.to_radians(),
+                        length,
+                        0.0,
+                    );
+                    if !check_closed.valid {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!(
+                                "{}: nicht flach faltbar bei 0° (Kawasaki-Bedingung α_L+β_L = α_R+β_R verletzt).",
+                                m.name
+                            ),
+                        });
+                    }
+                    if pz + check_closed.center_fold_end.z > w + eps
+                        || check_closed.center_fold_end.y > h + eps
+                        || check_closed.center_fold_end.y < -eps
+                        || check_closed.left_glue_end.y > h + eps
+                        || check_closed.right_glue_end.y > h + eps
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
                             message: format!(
-                                "{}: ragt eventuell über den Kartenrand hinaus.",
+                                "{}: ragt im zugeklappten Zustand über den Kartenrand hinaus.",
                                 m.name
                             ),
                         });
@@ -2477,33 +2668,38 @@ impl Document {
                     y_origin,
                     width,
                     height,
-                    depth,
                     ..
                 } => {
-                    if width <= 1.0 || height <= 1.0 {
+                    let half_w = width * 0.5;
+                    if !y_origin.is_finite()
+                        || !width.is_finite()
+                        || !height.is_finite()
+                        || width <= 1.0
+                        || height <= 1.0
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
                             message: format!("{}: Breite und Höhe müssen > 1 mm sein.", m.name),
                         });
                     }
-                    if width * 0.5 + depth > w + eps {
+                    // When closed flat (theta = 0), panel extends to z = half_w + height and y = y_origin + half_w
+                    let closed_reach = pz + half_w + height;
+                    if closed_reach > w + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
                             message: format!(
-                                "{}: Überstand zugeklappt ({:.1} mm > Kartenbreite {:.1} mm).",
-                                m.name,
-                                width * 0.5 + depth,
-                                w
+                                "{}: Überstand zugeklappt ({closed_reach:.1} mm > Kartenbreite {w:.1} mm).",
+                                m.name
                             ),
                         });
                     }
-                    if y_origin < -eps || y_origin + height > h + eps {
+                    if y_origin < -eps || y_origin + half_w > h + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
-                            message: format!("{}: ragt über obere/untere Kartenkante hinaus.", m.name),
+                            message: format!("{}: ragt zugeklappt über obere/untere Kartenkante hinaus.", m.name),
                         });
                     }
                 }
@@ -2514,21 +2710,28 @@ impl Document {
                     height,
                     ..
                 } => {
-                    if y_max <= y_min || height <= 1.0 {
+                    if !x_offset.is_finite()
+                        || !y_min.is_finite()
+                        || !y_max.is_finite()
+                        || !height.is_finite()
+                        || y_max <= y_min
+                        || height <= 1.0
+                        || x_offset < 0.0
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
-                            message: format!("{}: y_max > y_min und height > 1 mm erforderlich.", m.name),
+                            message: format!("{}: y_max > y_min, x_offset >= 0 und height > 1 mm erforderlich.", m.name),
                         });
                     }
-                    if x_offset + height > w + eps {
+                    if pz + x_offset + height > w + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
                             message: format!(
                                 "{}: Überstand zugeklappt ({:.1} mm > Kartenbreite {:.1} mm).",
                                 m.name,
-                                x_offset + height,
+                                pz + x_offset + height,
                                 w
                             ),
                         });
@@ -2547,18 +2750,30 @@ impl Document {
                     width,
                     wall_height,
                     roof_height,
-                    ..
+                    eaves_overhang,
                 } => {
                     let half_w = width * 0.5;
+                    let ov = eaves_overhang.max(0.0);
                     let l_roof = half_w.hypot(roof_height);
-                    if y_max <= y_min || width <= 2.0 || wall_height <= 1.0 || roof_height <= 1.0 {
+                    if !y_min.is_finite()
+                        || !y_max.is_finite()
+                        || !width.is_finite()
+                        || !wall_height.is_finite()
+                        || !roof_height.is_finite()
+                        || !eaves_overhang.is_finite()
+                        || y_max <= y_min
+                        || width <= 2.0
+                        || wall_height <= 1.0
+                        || roof_height <= 1.0
+                        || eaves_overhang < 0.0
+                    {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Error,
                             message: format!("{}: ungültige Hausabmessungen.", m.name),
                         });
                     }
-                    let closed_reach = half_w + wall_height + l_roof;
+                    let closed_reach = pz + half_w + wall_height + l_roof + ov;
                     if closed_reach > w + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
@@ -2569,7 +2784,7 @@ impl Document {
                             ),
                         });
                     }
-                    if y_min < -eps || y_max + half_w > h + eps {
+                    if y_min - ov < -eps || y_max + half_w.max(ov) > h + eps {
                         issues.push(ValidationIssue {
                             mechanism_id: m.id,
                             severity: Severity::Warning,
@@ -3290,5 +3505,144 @@ mod tests {
 
         assert!(engine.redo());
         assert_eq!(engine.doc.cutouts.len(), 1);
+    }
+
+    #[test]
+    fn vfold_glue_tabs_and_targets_point_outward() {
+        let m = Mechanism {
+            id: MechanismId(1),
+            parent: None,
+            color: Rgb::new(200, 120, 80),
+            name: "V".to_string(),
+            kind: MechanismKind::VFold {
+                y_origin: 40.0,
+                alpha_deg: 35.0,
+                beta_deg: 55.0,
+                length: 50.0,
+            },
+            texture_slot: None,
+        };
+        let targets = m.glue_targets_on_spread(8.0);
+        assert_eq!(targets.len(), 2);
+        // Left glue target outer vertices must sit on the -X side of the spine
+        assert!(targets[0].quad[2].x < 0.0 && targets[0].quad[3].x < 0.0);
+        // Right glue target outer vertices must sit on the +X side of the spine
+        assert!(targets[1].quad[2].x > 0.0 && targets[1].quad[3].x > 0.0);
+
+        let piece = m.cut_piece_2d(8.0);
+        assert_eq!(piece.glue_tab_fills.len(), 2);
+        let l_center = (piece.glue_tab_fills[0].0[1] + piece.glue_tab_fills[0].0[2]) * 0.5;
+        let r_center = (piece.glue_tab_fills[1].0[1] + piece.glue_tab_fills[1].0[2]) * 0.5;
+        // Left tab must be strictly left of apex, right tab strictly right of apex
+        let apex = piece.glue_tab_fills[0].0[0];
+        assert!(l_center.x < apex.x, "left tab must point outward");
+        assert!(r_center.x > apex.x, "right tab must point outward");
+    }
+
+    #[test]
+    fn fold_directions_and_gable_house_orientation_match_3d() {
+        let box_m = Mechanism {
+            id: MechanismId(1),
+            parent: None,
+            color: Rgb::new(80, 120, 200),
+            name: "Box".to_string(),
+            kind: MechanismKind::ParallelBox {
+                y_min: 50.0,
+                y_max: 110.0,
+                depth: 25.0,
+                height: 30.0,
+            },
+            texture_slot: None,
+        };
+        let bp = box_m.cut_piece_2d(8.0);
+        let x3 = 8.0 + 30.0 + 25.0;
+        let center_fold = bp
+            .segments
+            .iter()
+            .find(|s| (s.a.x - x3).abs() < 1e-6 && (s.b.x - x3).abs() < 1e-6)
+            .expect("box center fold");
+        assert_eq!(center_fold.kind, LineKind::Valley);
+
+        let mut doc = Document::new("House", CardSpec::default());
+        let hid = doc.add_mechanism(
+            "Haus",
+            Rgb::new(200, 160, 120),
+            MechanismKind::GableHouse {
+                y_min: 60.0,
+                y_max: 120.0,
+                width: 60.0,
+                wall_height: 30.0,
+                roof_height: 25.0,
+                eaves_overhang: 3.0,
+            },
+        );
+        doc.set_mechanism_texture(hid, "h");
+        let panels = doc.mechanisms[0].evaluate_3d(std::f64::consts::PI);
+        let wand_l = panels.iter().find(|p| p.label.ends_with("Wand L")).expect("Wand L");
+        // Front edge (index 0) matches OrthoView::LeftNegX u=1.0; back edge (index 1) u=0.0
+        assert!((wand_l.uvs[0].x - 1.0).abs() < 1e-9);
+        assert!(wand_l.uvs[1].x.abs() < 1e-9);
+
+        let hp = doc.mechanisms[0].cut_piece_2d(8.0);
+        let rl = hp.annotations.iter().find(|(_, t)| t == "RL").expect("RL");
+        let fl = hp.annotations.iter().find(|(_, t)| t == "FL").expect("FL");
+        assert!(rl.0.y < fl.0.y, "RL (BACK) must sit above FL (FRONT) on rotated strip");
+        assert!(hp.annotations.iter().any(|(_, t)| t == "FRONT (TAL)"));
+        assert!(hp.annotations.iter().any(|(_, t)| t == "RÜCK (BERG)"));
+        assert!(hp.annotations.iter().any(|(_, t)| t == "INNENRAUM (TAL)"));
+    }
+
+    #[test]
+    fn validate_catches_nesting_reach_and_kawasaki_errors() {
+        let mut doc = Document::new("Check", CardSpec::default());
+        let bid = doc.add_mechanism(
+            "Sockel",
+            Rgb::new(80, 120, 200),
+            MechanismKind::ParallelBox {
+                y_min: 60.0,
+                y_max: 110.0,
+                depth: 25.0,
+                height: 60.0,
+            },
+        );
+        doc.add_child_mechanism(
+            "Zu hoch",
+            Rgb::new(200, 100, 80),
+            Some(bid),
+            MechanismKind::ParallelBox {
+                y_min: 65.0,
+                y_max: 105.0,
+                depth: 45.0,
+                height: 60.0,
+            },
+        );
+        doc.add_mechanism(
+            "Schräger Keil",
+            Rgb::new(200, 160, 80),
+            MechanismKind::AsymmetricVFold {
+                y_origin: 30.0,
+                alpha_l_deg: 30.0,
+                alpha_r_deg: 45.0,
+                beta_l_deg: 52.0,
+                beta_r_deg: 62.0,
+                length: 40.0,
+            },
+        );
+        doc.add_mechanism(
+            "Hohe Kulisse",
+            Rgb::new(100, 160, 120),
+            MechanismKind::FloatingPlane {
+                y_origin: 185.0,
+                width: 80.0,
+                height: 120.0,
+                depth: 5.0,
+                silhouette: SilhouetteKind::Rect,
+            },
+        );
+        let issues = doc.validate();
+        assert!(issues.iter().any(|i| i.message.contains("Kawasaki")));
+        assert!(issues.iter().any(|i| i.message.contains("ragt über das Oberdeck")));
+        assert!(issues.iter().any(|i| i.message.contains("165.2 mm > Kartenbreite")));
+        assert!(issues.iter().any(|i| i.message.contains("Hohe Kulisse") && i.message.contains("Überstand zugeklappt")));
     }
 }

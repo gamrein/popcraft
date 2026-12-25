@@ -681,8 +681,8 @@ pub fn bake_garden_spread_texture(
                     // Cobblestone tile pattern
                     let row = (y_mm / 5.5).floor();
                     let col_off = if (row as i32) % 2 == 0 { 0.0 } else { 3.2 };
-                    let sx = ((x_mm - path_cx + col_off) / 6.4).fract();
-                    let sy = (y_mm / 5.5).fract();
+                    let sx = ((x_mm - path_cx + col_off) / 6.4).rem_euclid(1.0);
+                    let sy = (y_mm / 5.5).rem_euclid(1.0);
                     let in_stone = (sx - 0.5).abs() < 0.40 && (sy - 0.5).abs() < 0.38;
                     let stone_shade = if in_stone {
                         let jitter = hash01(
