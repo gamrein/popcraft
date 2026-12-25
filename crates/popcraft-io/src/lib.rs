@@ -9,8 +9,9 @@ pub mod texture;
 pub use contour::extract_alpha_contour;
 pub use error::IoError;
 pub use popup_baker::{
-    OrthoView, TexturedModel, bake_garden_spread_texture, load_textured_obj, render_ortho_view,
-    write_contact_sheet_png, write_textured_popup_pdf,
+    OrthoView, TexturedModel, bake_cozy_interior_texture, bake_garden_spread_texture,
+    load_textured_obj, punch_cutout_windows, render_ortho_view, write_contact_sheet_png,
+    write_textured_popup_pdf,
 };
 pub use project::{deserialize_project, read_project, serialize_project, write_project};
 pub use texture::TextureImage;
