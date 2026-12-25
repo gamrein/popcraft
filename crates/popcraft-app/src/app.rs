@@ -2138,7 +2138,7 @@ impl eframe::App for PopCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        if !ctx.wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() {
             let (undo_key, redo_key, space_key, esc_key, del_key) = ctx.input(|i| {
                 let cmd = i.modifiers.command;
                 let shift = i.modifiers.shift;
