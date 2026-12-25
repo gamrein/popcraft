@@ -812,3 +812,197 @@ pub fn bake_garden_spread_texture(
         rgba,
     }
 }
+
+/// Punches crisp transparent window openings (`alpha = 0`) into `img` for all non-hinged cutouts
+/// matching `slot` (leaving a small frame inset so painted window mullions/frames remain visible in 3D).
+pub fn punch_cutout_windows(img: &mut TextureImage, cutouts: &[popcraft_core::PanelCutout], slot: &str) {
+    let w_f = f64::from(img.width);
+    let h_f = f64::from(img.height);
+    let matching: Vec<&popcraft_core::PanelCutout> = cutouts
+        .iter()
+        .filter(|c| c.slot == slot && !c.hinged_left)
+        .collect();
+    if matching.is_empty() {
+        return;
+    }
+    for py in 0..img.height {
+        let v = (f64::from(py) + 0.5) / h_f;
+        for px in 0..img.width {
+            let u = (f64::from(px) + 0.5) / w_f;
+            for cut in &matching {
+                let inset_u = (cut.u1 - cut.u0) * 0.08;
+                let inset_v = (cut.v1 - cut.v0) * 0.08;
+                let u0 = cut.u0 + inset_u;
+                let u1 = cut.u1 - inset_u;
+                let v0 = cut.v0 + inset_v;
+                let v1 = cut.v1 - inset_v;
+                if u < u0 || u > u1 || v < v0 || v > v1 {
+                    continue;
+                }
+                let inside = if cut.arched {
+                    let half_du = (u1 - u0) * 0.5;
+                    let arch_h = half_du.min((v1 - v0) * 0.45);
+                    let v_spring = v0 + arch_h;
+                    if v >= v_spring {
+                        true
+                    } else {
+                        let du = (u - f64::midpoint(u0, u1)) / half_du.max(1e-6);
+                        let dv = (v_spring - v) / arch_h.max(1e-6);
+                        du * du + dv * dv <= 1.0
+                    }
+                } else {
+                    true
+                };
+                if inside {
+                    let idx = ((py * img.width + px) as usize) * 4;
+                    img.rgba[idx + 3] = 0;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Generates a warm, illustrated storybook cottage interior backdrop texture
+/// (timber ceiling beam, stone fireplace with glowing golden hearth, bookshelf, framed painting,
+/// and cozy wood wainscoting) seen through cut-out windows and open front door.
+pub fn bake_cozy_interior_texture(width_px: u32, height_px: u32) -> TextureImage {
+    let mut rgba = vec![255u8; (width_px as usize) * (height_px as usize) * 4];
+    for py in 0..height_px {
+        let frac_v = (f64::from(py) + 0.5) / f64::from(height_px);
+        for px in 0..width_px {
+            let frac_u = (f64::from(px) + 0.5) / f64::from(width_px);
+
+            // Warm candlelit plaster wall with radial hearth glow around (0.5, 0.72)
+            let dist_fire = ((frac_u - 0.5) * 1.4).hypot(frac_v - 0.72);
+            let glow = (1.0 - dist_fire * 0.75).clamp(0.45, 1.15);
+            let mut red = 228.0 * glow;
+            let mut green = 188.0 * glow;
+            let mut blue = 132.0 * glow;
+
+            // Top timber ceiling beam
+            if frac_v < 0.11 {
+                let plank = ((frac_v * 55.0).sin() * 8.0) + ((frac_u * 24.0).cos() * 4.0);
+                red = 112.0 + plank;
+                green = 72.0 + plank * 0.7;
+                blue = 44.0 + plank * 0.5;
+            }
+            // Bottom wooden wainscoting
+            if frac_v > 0.78 {
+                let board = if ((frac_u * 18.0).fract()) < 0.08 { -16.0 } else { 0.0 };
+                red = 132.0 + board;
+                green = 86.0 + board * 0.7;
+                blue = 52.0 + board * 0.5;
+                if frac_v < 0.81 {
+                    red += 18.0;
+                    green += 14.0;
+                    blue += 10.0;
+                }
+            }
+
+            // Left framed storybook painting (u in 0.10..0.30, v in 0.24..0.58)
+            if (0.10..0.30).contains(&frac_u) && (0.24..0.58).contains(&frac_v) {
+                let is_frame = frac_u < 0.12 || frac_u > 0.28 || frac_v < 0.27 || frac_v > 0.55;
+                if is_frame {
+                    red = 158.0;
+                    green = 112.0;
+                    blue = 54.0;
+                } else if frac_v < 0.43 {
+                    red = 156.0;
+                    green = 198.0;
+                    blue = 226.0; // sky
+                } else {
+                    red = 112.0;
+                    green = 158.0;
+                    blue = 92.0; // hills
+                }
+            }
+
+            // Right wooden bookshelf with colorful storybook spines (u in 0.70..0.91, v in 0.22..0.76)
+            if (0.70..0.91).contains(&frac_u) && (0.22..0.76).contains(&frac_v) {
+                let is_border = frac_u < 0.72 || frac_u > 0.89 || frac_v < 0.25 || frac_v > 0.74;
+                let shelf_row = ((frac_v - 0.25) / 0.165).fract();
+                if is_border || shelf_row > 0.84 {
+                    red = 118.0;
+                    green = 76.0;
+                    blue = 46.0;
+                } else {
+                    // Colorful books
+                    let book_idx = ((frac_u - 0.72) * 34.0).floor() as i32;
+                    let book_palette: [[f64; 3]; 5] = [
+                        [184.0, 56.0, 48.0],
+                        [52.0, 108.0, 154.0],
+                        [68.0, 134.0, 82.0],
+                        [204.0, 152.0, 58.0],
+                        [134.0, 74.0, 138.0],
+                    ];
+                    let col = book_palette[(book_idx.cast_unsigned() as usize) % book_palette.len()];
+                    red = col[0];
+                    green = col[1];
+                    blue = col[2];
+                }
+            }
+
+            // Center stone fireplace & glowing hearth (u in 0.36..0.64, v in 0.36..0.98)
+            if (0.36..0.64).contains(&frac_u) && frac_v >= 0.36 {
+                // Wooden mantelpiece at v in 0.36..0.42
+                if frac_v < 0.42 {
+                    red = 104.0;
+                    green = 66.0;
+                    blue = 38.0;
+                } else {
+                    // Arched dark firebox opening (u in 0.42..0.58, v in 0.54..0.96)
+                    let in_box = (0.42..0.58).contains(&frac_u) && (0.54..=0.96).contains(&frac_v);
+                    let in_arch = if in_box && frac_v < 0.64 {
+                        let du = (frac_u - 0.50) / 0.08;
+                        let dv = (0.64 - frac_v) / 0.10;
+                        du * du + dv * dv <= 1.0
+                    } else {
+                        in_box
+                    };
+                    if in_arch {
+                        // Glowing warm golden-orange flame in center of hearth
+                        let flame_d = ((frac_u - 0.50) / 0.065).hypot((frac_v - 0.84) / 0.15);
+                        if flame_d < 0.55 {
+                            red = 255.0;
+                            green = 236.0;
+                            blue = 126.0;
+                        } else if flame_d < 0.95 {
+                            red = 248.0;
+                            green = 142.0;
+                            blue = 42.0;
+                        } else {
+                            red = 54.0;
+                            green = 36.0;
+                            blue = 28.0;
+                        }
+                    } else {
+                        // Warm grey-tan stone blocks
+                        let stone_grid = ((frac_u * 26.0).fract() < 0.08)
+                            || ((frac_v * 18.0).fract() < 0.09);
+                        if stone_grid {
+                            red = 112.0;
+                            green = 104.0;
+                            blue = 94.0;
+                        } else {
+                            red = 166.0;
+                            green = 154.0;
+                            blue = 138.0;
+                        }
+                    }
+                }
+            }
+
+            let idx = ((py * width_px + px) as usize) * 4;
+            rgba[idx] = red.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 1] = green.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 2] = blue.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    TextureImage {
+        width: width_px,
+        height: height_px,
+        rgba,
+    }
+}
