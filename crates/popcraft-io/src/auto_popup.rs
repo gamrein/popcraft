@@ -263,7 +263,7 @@ fn generate_depth_slices_popup(
         &mut doc,
         model,
         opts.base_style,
-        plane_w * 0.7,
+        plane_w,
         y_front,
         y_front + y_span,
     );
