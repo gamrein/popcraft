@@ -188,13 +188,14 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
         popcraft_io::image_codec::base64_encode(&png)
     };
 
-    let img_front = render_crop(OrthoView::FrontPosZ, 512, 460, 0.14, 0.00, 0.86, 0.99);
+    let mut img_front = render_crop(OrthoView::FrontPosZ, 512, 460, 0.14, 0.00, 0.86, 0.99);
     let img_back = render_crop(OrthoView::BackNegZ, 512, 460, 0.14, 0.00, 0.86, 0.99);
-    let img_left = render_crop(OrthoView::LeftNegX, 460, 460, 0.16, 0.54, 0.84, 0.99);
-    let img_right = render_crop(OrthoView::RightPosX, 460, 460, 0.16, 0.54, 0.84, 0.99);
+    let mut img_left = render_crop(OrthoView::LeftNegX, 460, 460, 0.16, 0.54, 0.84, 0.99);
+    let mut img_right = render_crop(OrthoView::RightPosX, 460, 460, 0.16, 0.54, 0.84, 0.99);
     let img_roof_l = render_crop(OrthoView::RoofLeft, 480, 460, 0.18, 0.14, 0.82, 0.48);
     let img_roof_r = render_crop(OrthoView::RoofRight, 480, 460, 0.18, 0.14, 0.82, 0.48);
 
+    // Extract outer silhouettes BEFORE punching transparent window openings
     let contour_front = popcraft_io::extract_alpha_contour(&img_front, 24, 2.2);
     let contour_back = popcraft_io::extract_alpha_contour(&img_back, 24, 2.2);
     println!(
@@ -202,6 +203,73 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
         contour_front.len(),
         contour_back.len()
     );
+
+    // Register calibrated window cutouts + swing-open arched front door
+    let cutouts = vec![
+        popcraft_core::PanelCutout {
+            slot: "house_front".to_string(),
+            u0: 0.415,
+            v0: 0.250,
+            u1: 0.560,
+            v1: 0.395,
+            arched: true,
+            hinged_left: false,
+            label: "Giebelfenster".to_string(),
+        },
+        popcraft_core::PanelCutout {
+            slot: "house_front".to_string(),
+            u0: 0.195,
+            v0: 0.640,
+            u1: 0.325,
+            v1: 0.762,
+            arched: false,
+            hinged_left: false,
+            label: "Fenster L".to_string(),
+        },
+        popcraft_core::PanelCutout {
+            slot: "house_front".to_string(),
+            u0: 0.694,
+            v0: 0.630,
+            u1: 0.814,
+            v1: 0.754,
+            arched: false,
+            hinged_left: false,
+            label: "Fenster R".to_string(),
+        },
+        popcraft_core::PanelCutout {
+            slot: "house_front".to_string(),
+            u0: 0.405,
+            v0: 0.605,
+            u1: 0.595,
+            v1: 0.935,
+            arched: true,
+            hinged_left: true,
+            label: "Haustür".to_string(),
+        },
+        popcraft_core::PanelCutout {
+            slot: "house_left".to_string(),
+            u0: 0.262,
+            v0: 0.192,
+            u1: 0.556,
+            v1: 0.478,
+            arched: false,
+            hinged_left: false,
+            label: "Seitenfenster L".to_string(),
+        },
+        popcraft_core::PanelCutout {
+            slot: "house_right".to_string(),
+            u0: 0.440,
+            v0: 0.192,
+            u1: 0.735,
+            v1: 0.478,
+            arched: false,
+            hinged_left: false,
+            label: "Seitenfenster R".to_string(),
+        },
+    ];
+    popcraft_io::punch_cutout_windows(&mut img_front, &cutouts, "house_front");
+    popcraft_io::punch_cutout_windows(&mut img_left, &cutouts, "house_left");
+    popcraft_io::punch_cutout_windows(&mut img_right, &cutouts, "house_right");
 
     let card = CardSpec::default();
     let img_garden = popcraft_io::bake_garden_spread_texture(
@@ -213,6 +281,7 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
         640,
         448,
     );
+    let img_interior = popcraft_io::bake_cozy_interior_texture(420, 240);
 
     let mut doc = Document::new("Märchenhaus 3D (180° Pop-Up)", card);
     doc.set_texture("garden_base", encode_b64(&img_garden));
@@ -223,8 +292,12 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
     doc.set_texture("house_right", encode_b64(&img_right));
     doc.set_texture("house_roof_l", encode_b64(&img_roof_l));
     doc.set_texture("house_roof_r", encode_b64(&img_roof_r));
+    doc.set_texture("house_interior", encode_b64(&img_interior));
     doc.set_contour("house_front", contour_front);
     doc.set_contour("house_back", contour_back);
+    for cut in cutouts {
+        doc.add_cutout(cut);
+    }
 
     // Matched fairytale house proportions (100% flat inside A5 card:
     // half_w (33) + wall_h (36) + roof_slope (50.3) = 119.3 mm <= 148.5 mm)
