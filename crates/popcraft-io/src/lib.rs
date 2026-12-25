@@ -1,3 +1,4 @@
+pub mod contour;
 pub mod deflate;
 pub mod error;
 pub mod image_codec;
@@ -5,6 +6,7 @@ pub mod popup_baker;
 pub mod project;
 pub mod texture;
 
+pub use contour::extract_alpha_contour;
 pub use error::IoError;
 pub use popup_baker::{
     OrthoView, TexturedModel, load_textured_obj, render_ortho_view, write_contact_sheet_png,
@@ -343,13 +345,15 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
     );
 
     // Decode any embedded PNG textures from the project for PDF /XObject embedding
+    // Apply ~2 mm edge color bleed (10 px on ~350-450 px textures) for scissor/plotter tolerance
     let mut pdf_images: Vec<(String, String, u32, u32, Vec<u8>)> = Vec::new();
     for tex in &doc.textures {
         if let Ok(png_bytes) = image_codec::base64_decode(&tex.png_base64)
             && let Ok(img) = image_codec::decode_image_bytes(&png_bytes)
         {
             let key = format!("Im{}", pdf_images.len());
-            let rgb = img.to_rgb_on_white();
+            let bleed_px = if doc.contour_for(&tex.slot).is_some() { 10 } else { 0 };
+            let rgb = img.to_rgb_on_white_with_bleed(bleed_px);
             let comp = deflate::zlib_compress(&rgb);
             pdf_images.push((tex.slot.clone(), key, img.width, img.height, comp));
         }
