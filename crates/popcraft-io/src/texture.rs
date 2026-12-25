@@ -152,18 +152,71 @@ impl TextureImage {
     /// Crops a vertical slice `[v_top..v_bottom]` (fractions in `0.0..=1.0`, top-down)
     /// into a new RGBA8 `TextureImage`.
     pub fn crop_y_fraction(&self, v_top: f64, v_bottom: f64) -> Self {
-        let y0 = ((v_top.clamp(0.0, 0.99) * f64::from(self.height)).round() as u32)
+        self.crop_uv(0.0, v_top, 1.0, v_bottom)
+    }
+
+    /// Crops a sub-rectangle `[u0..u1] x [v0..v1]` (fractions in `0.0..=1.0`, top-down)
+    /// into a new RGBA8 `TextureImage`.
+    pub fn crop_uv(&self, u0: f64, v0: f64, u1: f64, v1: f64) -> Self {
+        let x0 = ((u0.clamp(0.0, 0.99) * f64::from(self.width)).round() as u32)
+            .min(self.width.saturating_sub(1));
+        let x1 = ((u1.clamp(0.01, 1.0) * f64::from(self.width)).round() as u32)
+            .clamp(x0 + 1, self.width);
+        let y0 = ((v0.clamp(0.0, 0.99) * f64::from(self.height)).round() as u32)
             .min(self.height.saturating_sub(1));
-        let y1 = ((v_bottom.clamp(0.01, 1.0) * f64::from(self.height)).round() as u32)
+        let y1 = ((v1.clamp(0.01, 1.0) * f64::from(self.height)).round() as u32)
             .clamp(y0 + 1, self.height);
+        let new_w = x1 - x0;
         let new_h = y1 - y0;
-        let row_bytes = (self.width as usize) * 4;
-        let start = (y0 as usize) * row_bytes;
-        let end = (y1 as usize) * row_bytes;
+        let mut rgba = Vec::with_capacity((new_w as usize) * (new_h as usize) * 4);
+        for y in y0..y1 {
+            let row_start = ((y * self.width + x0) as usize) * 4;
+            let row_end = row_start + (new_w as usize) * 4;
+            rgba.extend_from_slice(&self.rgba[row_start..row_end]);
+        }
         Self {
-            width: self.width,
+            width: new_w,
             height: new_h,
-            rgba: self.rgba[start..end].to_vec(),
+            rgba,
+        }
+    }
+
+    /// Crops tightly to the bounding box of opaque pixels (`alpha > 16`), with optional `pad_px`.
+    pub fn crop_to_opaque_bbox(&self, pad_px: u32) -> Self {
+        let mut min_x = self.width;
+        let mut max_x = 0u32;
+        let mut min_y = self.height;
+        let mut max_y = 0u32;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let a = self.rgba[((y * self.width + x) as usize) * 4 + 3];
+                if a > 16 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        if min_x > max_x || min_y > max_y {
+            return self.clone();
+        }
+        let x0 = min_x.saturating_sub(pad_px);
+        let y0 = min_y.saturating_sub(pad_px);
+        let x1 = (max_x + 1 + pad_px).min(self.width);
+        let y1 = (max_y + 1 + pad_px).min(self.height);
+        let new_w = (x1 - x0).max(1);
+        let new_h = (y1 - y0).max(1);
+        let mut rgba = Vec::with_capacity((new_w as usize) * (new_h as usize) * 4);
+        for y in y0..y1 {
+            let row_start = ((y * self.width + x0) as usize) * 4;
+            let row_end = row_start + (new_w as usize) * 4;
+            rgba.extend_from_slice(&self.rgba[row_start..row_end]);
+        }
+        Self {
+            width: new_w,
+            height: new_h,
+            rgba,
         }
     }
 }
