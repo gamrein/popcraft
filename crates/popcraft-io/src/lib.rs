@@ -397,28 +397,32 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
             );
         }
-        for (slot, (tx, ty, tw, th)) in &pp.piece.extra_textures {
-            if let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot) {
-                let draw_left_pt = (px_off + tx) * MM_TO_PT;
-                let draw_bottom_pt = (py_top - ty - th) * MM_TO_PT;
-                let draw_width_pt = tw * MM_TO_PT;
-                let draw_height_pt = th * MM_TO_PT;
-                let _ = writeln!(
-                    p2,
-                    "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
-                );
+        for tp in &pp.piece.extra_textures {
+            if let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == &tp.slot)
+            {
+                let left = (px_off + tp.x) * MM_TO_PT;
+                let bottom = (py_top - tp.y - tp.h) * MM_TO_PT;
+                let width_pt = tp.w * MM_TO_PT;
+                let height_pt = tp.h * MM_TO_PT;
+                let cm = match tp.rot_quarters % 4 {
+                    1 => format!("0 {:.2} {width_pt:.2} 0 {left:.2} {:.2}", -height_pt, bottom + height_pt),
+                    2 => format!("{:.2} 0 0 {:.2} {:.2} {:.2}", -width_pt, -height_pt, left + width_pt, bottom + height_pt),
+                    3 => format!("0 {height_pt:.2} {:.2} 0 {:.2} {bottom:.2}", -width_pt, left + width_pt),
+                    _ => format!("{width_pt:.2} 0 0 {height_pt:.2} {left:.2} {bottom:.2}"),
+                };
+                let _ = writeln!(p2, "q {cm} cm /{key} Do Q");
             }
         }
         for seg in &pp.piece.segments {
             match seg.kind {
                 LineKind::Cut => {
-                    let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.8 w [] 0 d");
+                    let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.85 w [] 0 d");
                 }
                 LineKind::Mountain => {
-                    let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.65 w [6 3] 0 d");
+                    let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.85 w [6 3] 0 d");
                 }
                 LineKind::Valley => {
-                    let _ = writeln!(p2, "0.15 0.38 0.92 RG 0.65 w [6 2.5 1.5 2.5] 0 d");
+                    let _ = writeln!(p2, "0.15 0.38 0.92 RG 0.85 w [6 2.5 1.5 2.5] 0 d");
                 }
                 LineKind::GlueArea => continue,
             }
@@ -431,11 +435,18 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         for (pos, text) in &pp.piece.annotations {
             let tx = (px_off + pos.x) * MM_TO_PT;
             let ty = (py_top - pos.y) * MM_TO_PT;
+            let box_w = (text.len() as f64 * 3.8).max(12.0) + 5.0;
             let _ = writeln!(
                 p2,
-                "0.25 0.25 0.25 rg BT /F1 7 Tf {:.2} {:.2} Td ({}) Tj ET",
-                tx - 4.0,
-                ty - 2.5,
+                "1 1 1 rg {:.2} {:.2} {box_w:.2} 8.5 re f",
+                tx - box_w * 0.5,
+                ty - 3.5
+            );
+            let _ = writeln!(
+                p2,
+                "0.12 0.12 0.12 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+                tx - box_w * 0.5 + 2.5,
+                ty - 1.5,
                 pdf_escape(text)
             );
         }
@@ -463,6 +474,13 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             );
         }
     }
+    // Page 2 legend footer
+    let _ = writeln!(
+        p2,
+        "0.15 0.15 0.15 rg BT /F1 7.5 Tf {:.2} {:.2} Td (Legende: Schnitt = schwarz durchgezogen | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Klebelaschen: 1L/1R auf Grundkarte, FL/FR/RL/RR innen an Wand L/R) Tj ET",
+        12.0 * MM_TO_PT,
+        5.0 * MM_TO_PT
+    );
 
     build_two_page_pdf(sheet_width_pt, sheet_height_pt, p2_height_pt, &p1, &p2, &pdf_images)
 }
@@ -523,7 +541,11 @@ fn build_two_page_pdf(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h2_pt:.2}] /Resources {p2_res} /Contents 7 0 R >>"
         ),
     );
-    push_obj(&mut pdf, &mut offsets, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    );
     push_stream(
         &mut pdf,
         &mut offsets,
@@ -565,9 +587,20 @@ fn xml_escape(s: &str) -> String {
 }
 
 fn pdf_escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            c if c.is_ascii() => out.push(c),
+            c if (c as u32) <= 0xFF => {
+                let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            _ => out.push('?'),
+        }
+    }
+    out
 }
 
 use std::io::Write as _;
