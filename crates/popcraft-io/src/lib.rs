@@ -522,8 +522,18 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         .mechanisms
         .iter()
         .any(|m| matches!(m.kind, MechanismKind::GableHouse { .. }));
+    let has_cross_model = doc
+        .mechanisms
+        .iter()
+        .any(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
+        && doc
+            .mechanisms
+            .iter()
+            .any(|m| matches!(m.kind, MechanismKind::SideWall { .. }));
     let p2_legend = if has_gable {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R Grundkarte, FL/FR/RL/RR Giebel, IL/IR Innenraum"
+    } else if has_cross_model {
+        "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | 1L/1R..NL/NR: Quer-Ebenen | Seitenprofil L/R: Aussenflanken"
     } else {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R hinten .. NL/NR vorne (passend zu Seite 1)"
     };
@@ -769,6 +779,12 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
         .iter()
         .filter(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
         .count();
+    let side_wall_count = doc
+        .mechanisms
+        .iter()
+        .filter(|m| matches!(m.kind, MechanismKind::SideWall { .. }))
+        .count();
+    let has_cross_model = slice_count > 0 && side_wall_count > 0;
 
     let steps: Vec<(&str, String, String)> = if has_gable {
         vec![
@@ -801,6 +817,39 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 "6. Auf Grundkarte kleben & Klapp-Test",
                 "Grundkarte entlang der blauen Mittelfalz falten. Laschen 1L und 1R auf die markierten".to_string(),
                 "Felder 1L / 1R der Grundkarte kleben, kurz trocknen lassen und langsam auf 0°-180° testen.".to_string(),
+            ),
+        ]
+    } else if has_cross_model {
+        vec![
+            (
+                "1. Drucken & Massstab prüfen",
+                "Seite 1 (Grundkarte) und Seite 2 (Quer-Ebenen + Seitenprofile) im Massstab 100% auf".to_string(),
+                "200-250 g/m² Karton drucken. Optional Seite 3 gespiegelt als Duplex-Rückseite drucken.".to_string(),
+            ),
+            (
+                "2. Alle Falzlinien vorrillen",
+                "Rote Linien (Bergfalz in der Mitte der Quer-Ebenen) und blaue Talfalz-Linien an allen".to_string(),
+                "Klebelaschen (1L/1R..NL/NR sowie Seitenprofil L/R) mit Lineal und Falzbein anrillen.".to_string(),
+            ),
+            (
+                "3. Quer-Ebenen & Seitenprofile schneiden",
+                format!("Alle {slice_count} Quer-Ebenen und beide Seitenprofile (Links/Rechts) entlang der schwarzen Kontur"),
+                "ausschneiden. Optionale Fenster-/Klapptür-Ausschnitte vorsichtig mit Bastelmesser öffnen.".to_string(),
+            ),
+            (
+                "4. Quer-Ebenen (#1..#N) aufkleben",
+                "Mittelfalz jeder Quer-Ebene (rot) nach vorne knicken, untere Laschen (blau) nach hinten.".to_string(),
+                format!("Von hinten nach vorne auf die Felder 1L/1R bis {slice_count}L/{slice_count}R der Grundkarte kleben."),
+            ),
+            (
+                "5. Seitenprofile L/R anbringen",
+                "Beide Seitenprofile an den äusseren Längslaschen (blau) nach aussen umlegen und plan auf".to_string(),
+                "die seitlichen Markierungen links/rechts kleben - sie schliessen die Quer-Ebenen seitlich ein.".to_string(),
+            ),
+            (
+                "6. Trocknen & 180°-Klapp-Test",
+                "2-3 Minuten trocknen lassen. Grundkarte langsam entlang der Mittelfalz schliessen und öffnen:".to_string(),
+                "Alle Quer-Ebenen und Seitenprofile falten synchron flach und zeigen bei 180° volles 3D-Volumen.".to_string(),
             ),
         ]
     } else if slice_count > 0 {
@@ -1036,6 +1085,100 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 pdf_escape(txt)
             );
         }
+    } else if has_cross_model {
+        // Interlocking top-down grid schematic showing left/right SideWalls enclosing ribs #1..#N
+        let _ = writeln!(
+            s,
+            "0.15 0.25 0.45 rg BT /F2 9.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (rx + 4.0) * MM_TO_PT,
+            (sy_top - 6.0) * MM_TO_PT,
+            pdf_escape("Aufbau-Schema: Draufsicht bei 180°")
+        );
+        let box_w = 56.0_f64;
+        let box_h = 30.0_f64;
+        let bx0 = mid_x - box_w * 0.5;
+        let bx1 = mid_x + box_w * 0.5;
+        let by0 = sy_top - 44.0;
+        let by1 = by0 + box_h;
+
+        // Spine valley fold line
+        let _ = writeln!(s, "0.15 0.38 0.92 RG 0.8 w [4 2 1 2] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            mid_x * MM_TO_PT,
+            (by0 - 4.0) * MM_TO_PT,
+            mid_x * MM_TO_PT,
+            (by1 + 4.0) * MM_TO_PT
+        );
+        // Longitudinal left & right SideWall profiles
+        let _ = writeln!(s, "0.20 0.38 0.62 RG 2.2 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            bx0 * MM_TO_PT,
+            by0 * MM_TO_PT,
+            bx0 * MM_TO_PT,
+            by1 * MM_TO_PT
+        );
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            bx1 * MM_TO_PT,
+            by0 * MM_TO_PT,
+            bx1 * MM_TO_PT,
+            by1 * MM_TO_PT
+        );
+        // Transverse depth ribs (#1 at back/top .. #N at front/bottom)
+        let n_layers = slice_count.clamp(1, 5);
+        for i in 0..n_layers {
+            let frac = if n_layers == 1 {
+                0.5
+            } else {
+                (i as f64) / ((n_layers - 1) as f64)
+            };
+            let ry_pt = (by1 - frac * box_h) * MM_TO_PT;
+            let _ = writeln!(s, "0.80 0.18 0.16 RG 1.6 w [] 0 d");
+            let _ = writeln!(
+                s,
+                "{:.2} {ry_pt:.2} m {:.2} {ry_pt:.2} l S",
+                bx0 * MM_TO_PT,
+                bx1 * MM_TO_PT
+            );
+            let _ = writeln!(
+                s,
+                "0.15 0.15 0.15 rg BT /F2 6.6 Tf {:.2} {:.2} Td (#{}) Tj ET",
+                (mid_x + 2.0) * MM_TO_PT,
+                (by1 - frac * box_h + 1.0) * MM_TO_PT,
+                i + 1
+            );
+        }
+        let _ = writeln!(
+            s,
+            "0.20 0.35 0.55 rg BT /F1 6.6 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (bx0 - 20.0) * MM_TO_PT,
+            f64::midpoint(by0, by1) * MM_TO_PT,
+            pdf_escape("Seitenprofil L")
+        );
+        let _ = writeln!(
+            s,
+            "0.20 0.35 0.55 rg BT /F1 6.6 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (bx1 + 3.0) * MM_TO_PT,
+            f64::midpoint(by0, by1) * MM_TO_PT,
+            pdf_escape("Seitenprofil R")
+        );
+        let _ = writeln!(
+            s,
+            "0.35 0.38 0.42 rg BT /F1 6.6 Tf {:.2} {:.2} Td (Hinten) Tj ET",
+            (mid_x - 5.0) * MM_TO_PT,
+            (by1 + 5.0) * MM_TO_PT
+        );
+        let _ = writeln!(
+            s,
+            "0.35 0.38 0.42 rg BT /F1 6.6 Tf {:.2} {:.2} Td (Vorne) Tj ET",
+            (mid_x - 4.5) * MM_TO_PT,
+            (by0 - 7.5) * MM_TO_PT
+        );
     } else {
         // Layered side-profile schematic showing back-to-front order (1 = hinten .. N = vorne)
         let _ = writeln!(
@@ -1155,6 +1298,12 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 height,
                 ..
             } => format!(" ({width:.0}x{height:.0} mm, Y={y_origin:.0})"),
+            MechanismKind::SideWall {
+                y_min,
+                y_max,
+                height,
+                ..
+            } => format!(" ({:.0}x{height:.0} mm, Y={y_min:.0}..{y_max:.0})", y_max - y_min),
             MechanismKind::GableHouse {
                 width,
                 wall_height,
