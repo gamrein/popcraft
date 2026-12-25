@@ -577,51 +577,83 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         let py_top = p2_height_mm - pp.y - 14.0;
         let mirror_x = |x_mm: f64| -> f64 { (sheet_width_mm - x_mm) * MM_TO_PT };
 
-        // Fill mirrored panels with warm interior plaster or timber roof underside (+1.5 mm bleed)
+        // Fill mirrored panels: warm plaster/timber rafters for GableHouse interiors,
+        // or the horizontally mirrored real artwork for Tiefen-Kulisse / standalone slices.
         for tp in &pp.piece.extra_textures {
-            let is_roof = tp.slot.contains("roof");
-            if is_roof {
-                let _ = writeln!(p3, "0.58 0.41 0.28 rg"); // warm dark timber rafters
-            } else {
-                let _ = writeln!(p3, "0.94 0.90 0.81 rg"); // warm cozy interior plaster
-            }
-            let x_left_mm = sheet_width_mm - (px_off + tp.x + tp.w) - 1.5;
-            let y_bot_mm = py_top - tp.y - tp.h - 1.5;
-            let _ = writeln!(
-                p3,
-                "{:.2} {:.2} {:.2} {:.2} re f",
-                x_left_mm * MM_TO_PT,
-                y_bot_mm * MM_TO_PT,
-                (tp.w + 3.0) * MM_TO_PT,
-                (tp.h + 3.0) * MM_TO_PT
-            );
-            // Subtle timber beam lines on roof undersides
-            if is_roof {
-                let _ = writeln!(p3, "0.46 0.31 0.20 RG 0.4 w [] 0 d");
-                let beams = 6usize;
-                for i in 1..beams {
-                    let bx = (x_left_mm + (tp.w + 3.0) * (i as f64) / (beams as f64)) * MM_TO_PT;
-                    let _ = writeln!(
-                        p3,
-                        "{bx:.2} {:.2} m {bx:.2} {:.2} l S",
-                        y_bot_mm * MM_TO_PT,
-                        (y_bot_mm + tp.h + 3.0) * MM_TO_PT
-                    );
+            let is_house_part = has_gable && !tp.slot.contains("slice");
+            if is_house_part {
+                let is_roof = tp.slot.contains("roof");
+                if is_roof {
+                    let _ = writeln!(p3, "0.58 0.41 0.28 rg"); // warm dark timber rafters
+                } else {
+                    let _ = writeln!(p3, "0.94 0.90 0.81 rg"); // warm cozy interior plaster
                 }
+                let x_left_mm = sheet_width_mm - (px_off + tp.x + tp.w) - 1.5;
+                let y_bot_mm = py_top - tp.y - tp.h - 1.5;
+                let _ = writeln!(
+                    p3,
+                    "{:.2} {:.2} {:.2} {:.2} re f",
+                    x_left_mm * MM_TO_PT,
+                    y_bot_mm * MM_TO_PT,
+                    (tp.w + 3.0) * MM_TO_PT,
+                    (tp.h + 3.0) * MM_TO_PT
+                );
+                if is_roof {
+                    let _ = writeln!(p3, "0.46 0.31 0.20 RG 0.4 w [] 0 d");
+                    let beams = 6usize;
+                    for i in 1..beams {
+                        let bx = (x_left_mm + (tp.w + 3.0) * (i as f64) / (beams as f64)) * MM_TO_PT;
+                        let _ = writeln!(
+                            p3,
+                            "{bx:.2} {:.2} m {bx:.2} {:.2} l S",
+                            y_bot_mm * MM_TO_PT,
+                            (y_bot_mm + tp.h + 3.0) * MM_TO_PT
+                        );
+                    }
+                }
+            } else if let Some((_, key, _, _, _)) =
+                pdf_images.iter().find(|(s, _, _, _, _)| s == &tp.slot)
+            {
+                let right = mirror_x(px_off + tp.x);
+                let bottom = (py_top - tp.y - tp.h) * MM_TO_PT;
+                let width_pt = tp.w * MM_TO_PT;
+                let height_pt = tp.h * MM_TO_PT;
+                let _ = writeln!(
+                    p3,
+                    "q -{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
+                );
             }
         }
         if let Some((tx, ty, tw, th)) = pp.piece.texture_rect {
-            let _ = writeln!(p3, "0.94 0.90 0.81 rg");
-            let x_left_mm = sheet_width_mm - (px_off + tx + tw) - 1.5;
-            let y_bot_mm = py_top - ty - th - 1.5;
-            let _ = writeln!(
-                p3,
-                "{:.2} {:.2} {:.2} {:.2} re f",
-                x_left_mm * MM_TO_PT,
-                y_bot_mm * MM_TO_PT,
-                (tw + 3.0) * MM_TO_PT,
-                (th + 3.0) * MM_TO_PT
-            );
+            let drew_mirrored_img = if !has_gable
+                && let Some(ref slot) = pp.piece.texture_slot
+                && let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot)
+            {
+                let right = mirror_x(px_off + tx);
+                let bottom = (py_top - ty - th) * MM_TO_PT;
+                let width_pt = tw * MM_TO_PT;
+                let height_pt = th * MM_TO_PT;
+                let _ = writeln!(
+                    p3,
+                    "q -{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
+                );
+                true
+            } else {
+                false
+            };
+            if !drew_mirrored_img {
+                let _ = writeln!(p3, "0.94 0.90 0.81 rg");
+                let x_left_mm = sheet_width_mm - (px_off + tx + tw) - 1.5;
+                let y_bot_mm = py_top - ty - th - 1.5;
+                let _ = writeln!(
+                    p3,
+                    "{:.2} {:.2} {:.2} {:.2} re f",
+                    x_left_mm * MM_TO_PT,
+                    y_bot_mm * MM_TO_PT,
+                    (tw + 3.0) * MM_TO_PT,
+                    (th + 3.0) * MM_TO_PT
+                );
+            }
         }
         // Subtle mirrored fold helper lines on back side
         for seg in &pp.piece.segments {
@@ -1023,7 +1055,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             base_y * MM_TO_PT
         );
         let n_layers = slice_count.clamp(1, 5);
-        let span_x = 76.0_f64;
+        let span_x = 68.0_f64;
         let x0 = mid_x - span_x * 0.5;
         for i in 0..n_layers {
             let frac = if n_layers == 1 {
@@ -1032,14 +1064,25 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 (i as f64) / ((n_layers - 1) as f64)
             };
             let px = x0 + frac * span_x;
+            let px_pt = px * MM_TO_PT;
             let bar_h = 28.0 - frac * 3.0;
             // Upright slice
             let _ = writeln!(s, "0.80 0.18 0.16 RG 1.8 w [] 0 d");
             let _ = writeln!(
                 s,
-                "{px:.2} {:.2} m {px:.2} {:.2} l S",
+                "{px_pt:.2} {:.2} m {px_pt:.2} {:.2} l S",
                 base_y * MM_TO_PT,
                 (base_y + bar_h) * MM_TO_PT
+            );
+            // Glue-tab foot bar
+            let _ = writeln!(s, "0.45 0.32 0.12 RG 1.2 w [] 0 d");
+            let _ = writeln!(
+                s,
+                "{:.2} {:.2} m {:.2} {:.2} l S",
+                (px - 3.0) * MM_TO_PT,
+                base_y * MM_TO_PT,
+                (px + 3.0) * MM_TO_PT,
+                base_y * MM_TO_PT
             );
             // Label above & glue tab id below
             let _ = writeln!(
@@ -1061,14 +1104,14 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
         let _ = writeln!(
             s,
             "0.35 0.38 0.42 rg BT /F1 6.8 Tf {:.2} {:.2} Td ({}) Tj ET",
-            (rx + 8.0) * MM_TO_PT,
+            (rx + 5.0) * MM_TO_PT,
             (base_y + 12.0) * MM_TO_PT,
             pdf_escape("Hinten")
         );
         let _ = writeln!(
             s,
             "0.35 0.38 0.42 rg BT /F1 6.8 Tf {:.2} {:.2} Td ({}) Tj ET",
-            (rx + rw - 17.0) * MM_TO_PT,
+            (rx + rw - 16.0) * MM_TO_PT,
             (base_y + 12.0) * MM_TO_PT,
             pdf_escape("Vorne")
         );
@@ -1324,8 +1367,11 @@ mod tests {
     #[test]
     fn depth_slice_pdf_has_tailored_4_page_guide() {
         let mut doc = Document::new("Auto Import", popcraft_core::CardSpec::default());
+        let img = TextureImage::new(4, 4, vec![210u8; 4 * 4 * 4]).expect("valid 4x4");
+        let png = image_codec::encode_png(&img);
+        doc.set_texture("slice_1", image_codec::base64_encode(&png));
         for (i, y) in [40.0, 80.0, 120.0].into_iter().enumerate() {
-            doc.add_mechanism(
+            let id = doc.add_mechanism(
                 format!("Ebene {}", i + 1),
                 popcraft_core::Rgb::new(180, 90, 80),
                 popcraft_core::MechanismKind::FloatingPlane {
@@ -1336,6 +1382,9 @@ mod tests {
                     silhouette: popcraft_core::SilhouetteKind::Rect,
                 },
             );
+            if i == 0 {
+                doc.set_mechanism_texture(id, "slice_1");
+            }
         }
         let bytes = export_pdf_bytes(&doc);
         let text = String::from_utf8_lossy(&bytes);
@@ -1345,5 +1394,27 @@ mod tests {
         assert!(text.contains("1L/1R .. 3L/3R"));
         assert!(text.contains("R\\374ckseite: #1"));
         assert!(!text.contains("Dachfirst"));
+        // Page 3 must emit horizontally mirrored image XObject (negative width scale)
+        assert!(
+            text.contains("q -255.12 0 0 127.56"),
+            "expected horizontally mirrored /Im0 XObject on Page 3"
+        );
+        // Page 4 red vertical slice bars must sit inside the right-hand schematic box (x >= 166 mm)
+        let bar_line_count = text
+            .lines()
+            .filter(|l| l.ends_with(" l S") && l.contains(" m "))
+            .filter(|l| {
+                let parts: Vec<&str> = l.split_whitespace().collect();
+                parts.len() == 7 && parts[0] == parts[3] && parts[1] != parts[4]
+            })
+            .filter(|l| {
+                let x_pt: f64 = l.split_whitespace().next().unwrap_or("0").parse().unwrap_or(0.0);
+                x_pt > 166.0 * MM_TO_PT && x_pt < 283.0 * MM_TO_PT
+            })
+            .count();
+        assert!(
+            bar_line_count >= 3,
+            "expected >=3 vertical slice bars inside right schematic box, got {bar_line_count}"
+        );
     }
 }
