@@ -176,39 +176,38 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
     }
     println!("Texturiertes Pop-Up-PDF gespeichert: {}", pdf_path.display());
 
-    // Bake 6 crisp RGBA PNGs: front/back gables, lower left/right eaves walls, and
-    // distortion-free 45° sloped left/right roof planes.
-    let bake_full = |view: OrthoView, w: u32, h: u32| -> String {
-        let img = popcraft_io::render_ortho_view(&model, view, w, h, 0.02, 0);
-        let png = popcraft_io::image_codec::encode_png(&img);
-        popcraft_io::image_codec::base64_encode(&png)
-    };
-    let bake_crop = |view: OrthoView, w: u32, h: u32, v0: f64, v1: f64| -> String {
-        let img = popcraft_io::render_ortho_view(&model, view, w, h, 0.02, 0)
-            .crop_y_fraction(v0, v1);
+    // Bake 6 crisp RGBA PNGs tightly cropped to the house body (no transparent side/top gaps):
+    // - front/back gables: tight crop to house walls + red roof peak
+    // - left/right walls: lower stucco wall band (below eaves), tightly cropped horizontally
+    // - left/right roof: 45° perpendicular projection tightly cropped to the red roof shingles
+    let bake_crop = |view: OrthoView, w: u32, h: u32, u0: f64, v0: f64, u1: f64, v1: f64| -> String {
+        let img = popcraft_io::render_ortho_view(&model, view, w, h, 0.01, 0)
+            .crop_to_opaque_bbox(0)
+            .crop_uv(u0, v0, u1, v1);
         let png = popcraft_io::image_codec::encode_png(&img);
         popcraft_io::image_codec::base64_encode(&png)
     };
 
     let mut doc = Document::new("Märchenhaus 3D (180° Pop-Up)", CardSpec::default());
-    doc.set_texture("house_front", bake_full(OrthoView::FrontPosZ, 384, 340));
-    doc.set_texture("house_back", bake_full(OrthoView::BackNegZ, 384, 340));
-    doc.set_texture("house_left", bake_crop(OrthoView::LeftNegX, 340, 340, 0.50, 0.99));
-    doc.set_texture("house_right", bake_crop(OrthoView::RightPosX, 340, 340, 0.50, 0.99));
-    doc.set_texture("house_roof_l", bake_crop(OrthoView::RoofLeft, 360, 340, 0.05, 0.62));
-    doc.set_texture("house_roof_r", bake_crop(OrthoView::RoofRight, 360, 340, 0.05, 0.62));
+    doc.set_texture("house_front", bake_crop(OrthoView::FrontPosZ, 512, 460, 0.14, 0.00, 0.86, 0.99));
+    doc.set_texture("house_back", bake_crop(OrthoView::BackNegZ, 512, 460, 0.14, 0.00, 0.86, 0.99));
+    doc.set_texture("house_left", bake_crop(OrthoView::LeftNegX, 460, 460, 0.16, 0.54, 0.84, 0.99));
+    doc.set_texture("house_right", bake_crop(OrthoView::RightPosX, 460, 460, 0.16, 0.54, 0.84, 0.99));
+    doc.set_texture("house_roof_l", bake_crop(OrthoView::RoofLeft, 480, 460, 0.18, 0.14, 0.82, 0.48));
+    doc.set_texture("house_roof_r", bake_crop(OrthoView::RoofRight, 480, 460, 0.18, 0.14, 0.82, 0.48));
 
-    // Fits 100% flat inside A5 card: half_w (38) + wall_h (44) + roof_slope (53.7) = 135.7 mm <= 148.5 mm
+    // Matched fairytale house proportions (100% flat inside A5 card:
+    // half_w (33) + wall_h (36) + roof_slope (50.3) = 119.3 mm <= 148.5 mm)
     let house_id = doc.add_mechanism(
         "Märchenhaus (3D-Satteldach)",
         Rgb::new(236, 224, 198),
         MechanismKind::GableHouse {
-            y_min: 48.0,
-            y_max: 122.0,
-            width: 76.0,
-            wall_height: 44.0,
+            y_min: 54.0,
+            y_max: 116.0,
+            width: 66.0,
+            wall_height: 36.0,
             roof_height: 38.0,
-            eaves_overhang: 5.0,
+            eaves_overhang: 3.5,
         },
     );
     doc.set_mechanism_texture(house_id, "house");
