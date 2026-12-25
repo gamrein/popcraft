@@ -176,25 +176,42 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
     }
     println!("Texturiertes Pop-Up-PDF gespeichert: {}", pdf_path.display());
 
-    // Bake 6 crisp RGBA PNGs tightly cropped to the house body (no transparent side/top gaps):
-    // - front/back gables: tight crop to house walls + red roof peak
-    // - left/right walls: lower stucco wall band (below eaves), tightly cropped horizontally
-    // - left/right roof: 45° perpendicular projection tightly cropped to the red roof shingles
-    let bake_crop = |view: OrthoView, w: u32, h: u32, u0: f64, v0: f64, u1: f64, v1: f64| -> String {
-        let img = popcraft_io::render_ortho_view(&model, view, w, h, 0.01, 0)
+    // Bake 6 crisp RGBA PNGs tightly cropped to the house body (no transparent side/top gaps)
+    // and extract alpha-silhouette die-cut contours for front & back gables (chimney, roof eaves).
+    let render_crop = |view: OrthoView, w: u32, h: u32, u0: f64, v0: f64, u1: f64, v1: f64| {
+        popcraft_io::render_ortho_view(&model, view, w, h, 0.01, 0)
             .crop_to_opaque_bbox(0)
-            .crop_uv(u0, v0, u1, v1);
-        let png = popcraft_io::image_codec::encode_png(&img);
+            .crop_uv(u0, v0, u1, v1)
+    };
+    let encode_b64 = |img: &popcraft_io::TextureImage| -> String {
+        let png = popcraft_io::image_codec::encode_png(img);
         popcraft_io::image_codec::base64_encode(&png)
     };
 
+    let img_front = render_crop(OrthoView::FrontPosZ, 512, 460, 0.14, 0.00, 0.86, 0.99);
+    let img_back = render_crop(OrthoView::BackNegZ, 512, 460, 0.14, 0.00, 0.86, 0.99);
+    let img_left = render_crop(OrthoView::LeftNegX, 460, 460, 0.16, 0.54, 0.84, 0.99);
+    let img_right = render_crop(OrthoView::RightPosX, 460, 460, 0.16, 0.54, 0.84, 0.99);
+    let img_roof_l = render_crop(OrthoView::RoofLeft, 480, 460, 0.18, 0.14, 0.82, 0.48);
+    let img_roof_r = render_crop(OrthoView::RoofRight, 480, 460, 0.18, 0.14, 0.82, 0.48);
+
+    let contour_front = popcraft_io::extract_alpha_contour(&img_front, 24, 2.2);
+    let contour_back = popcraft_io::extract_alpha_contour(&img_back, 24, 2.2);
+    println!(
+        "Alpha-Silhouetten extrahiert: Front = {} Punkte, Rückseite = {} Punkte",
+        contour_front.len(),
+        contour_back.len()
+    );
+
     let mut doc = Document::new("Märchenhaus 3D (180° Pop-Up)", CardSpec::default());
-    doc.set_texture("house_front", bake_crop(OrthoView::FrontPosZ, 512, 460, 0.14, 0.00, 0.86, 0.99));
-    doc.set_texture("house_back", bake_crop(OrthoView::BackNegZ, 512, 460, 0.14, 0.00, 0.86, 0.99));
-    doc.set_texture("house_left", bake_crop(OrthoView::LeftNegX, 460, 460, 0.16, 0.54, 0.84, 0.99));
-    doc.set_texture("house_right", bake_crop(OrthoView::RightPosX, 460, 460, 0.16, 0.54, 0.84, 0.99));
-    doc.set_texture("house_roof_l", bake_crop(OrthoView::RoofLeft, 480, 460, 0.18, 0.14, 0.82, 0.48));
-    doc.set_texture("house_roof_r", bake_crop(OrthoView::RoofRight, 480, 460, 0.18, 0.14, 0.82, 0.48));
+    doc.set_texture("house_front", encode_b64(&img_front));
+    doc.set_texture("house_back", encode_b64(&img_back));
+    doc.set_texture("house_left", encode_b64(&img_left));
+    doc.set_texture("house_right", encode_b64(&img_right));
+    doc.set_texture("house_roof_l", encode_b64(&img_roof_l));
+    doc.set_texture("house_roof_r", encode_b64(&img_roof_r));
+    doc.set_contour("house_front", contour_front);
+    doc.set_contour("house_back", contour_back);
 
     // Matched fairytale house proportions (100% flat inside A5 card:
     // half_w (33) + wall_h (36) + roof_slope (50.3) = 119.3 mm <= 148.5 mm)
