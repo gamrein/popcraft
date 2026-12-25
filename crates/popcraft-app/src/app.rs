@@ -307,6 +307,22 @@ impl PopCraftApp {
                     });
                     self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
                 }
+                if ui.button("+ 3D-Haus").clicked() {
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Haus {n}"),
+                        color: Rgb::new(236, 224, 198),
+                        kind: MechanismKind::GableHouse {
+                            y_min: 48.0,
+                            y_max: 118.0,
+                            width: 76.0,
+                            wall_height: 44.0,
+                            roof_height: 38.0,
+                            eaves_overhang: 5.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                }
             });
 
             ui.separator();
@@ -446,6 +462,21 @@ impl PopCraftApp {
                         ui.add(egui::Slider::new(y_min, 0.0..=240.0).text("y_min (mm)"));
                         ui.add(egui::Slider::new(y_max, 5.0..=260.0).text("y_max (mm)"));
                         ui.add(egui::Slider::new(height, 15.0..=160.0).text("Höhe (mm)"));
+                    }
+                    MechanismKind::GableHouse {
+                        y_min,
+                        y_max,
+                        width,
+                        wall_height,
+                        roof_height,
+                        eaves_overhang,
+                    } => {
+                        ui.add(egui::Slider::new(y_min, 0.0..=220.0).text("y_min (mm)"));
+                        ui.add(egui::Slider::new(y_max, 10.0..=250.0).text("y_max (mm)"));
+                        ui.add(egui::Slider::new(width, 30.0..=140.0).text("Hausbreite (mm)"));
+                        ui.add(egui::Slider::new(wall_height, 15.0..=90.0).text("Wandhöhe (mm)"));
+                        ui.add(egui::Slider::new(roof_height, 12.0..=80.0).text("Dachhöhe (mm)"));
+                        ui.add(egui::Slider::new(eaves_overhang, 0.0..=14.0).text("Dachüberstand (mm)"));
                     }
                 }
             }
@@ -740,6 +771,20 @@ impl PopCraftApp {
                     Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+            }
+            for (slot, (tx, ty, tw, th)) in &pp.piece.extra_textures {
+                if let Some(tex) = self.gpu_textures.get(slot) {
+                    let img_rect = Rect::from_min_max(
+                        to_screen(ox + tx, oy + ty),
+                        to_screen(ox + tx + tw, oy + ty + th),
+                    );
+                    painter.image(
+                        tex.id(),
+                        img_rect,
+                        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
             }
             for seg in &pp.piece.segments {
                 let stroke = match seg.kind {
