@@ -733,6 +733,57 @@ impl Mechanism {
                         Vec2::new(1.0, 0.0),
                     ],
                 });
+
+                // 5. Optional Cozy Interior Backdrop Wall at y_mid (rigid 1-DOF accordion fold)
+                if let Some(interior_slot) = slot_for("interior") {
+                    let y_mid = f64::midpoint(y_min, y_max);
+                    let mid_west_base = base_page_point(false, half_w, y_mid, open_angle_rad);
+                    let mid_east_base = base_page_point(true, half_w, y_mid, open_angle_rad);
+                    let mid_center_base = Vec3::new(0.0, y_mid + half_w * cos_h, mid_west_base.z);
+                    let mid_west_top = mid_west_base + rise_w;
+                    let mid_east_top = mid_east_base + rise_w;
+                    let mid_center_top = mid_center_base + rise_w;
+                    let interior_col = Rgb::new(238, 212, 168);
+
+                    panels.push(Panel3D {
+                        vertices: vec![
+                            mid_west_base,
+                            mid_center_base,
+                            mid_center_top,
+                            mid_west_top,
+                        ],
+                        color: interior_col,
+                        label: format!("{} Innen L", self.name),
+                        is_base_page: false,
+                        mechanism_id: Some(self.id),
+                        texture_slot: Some(interior_slot.clone()),
+                        uvs: vec![
+                            Vec2::new(0.0, 1.0),
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(0.5, 0.0),
+                            Vec2::new(0.0, 0.0),
+                        ],
+                    });
+                    panels.push(Panel3D {
+                        vertices: vec![
+                            mid_center_base,
+                            mid_east_base,
+                            mid_east_top,
+                            mid_center_top,
+                        ],
+                        color: interior_col,
+                        label: format!("{} Innen R", self.name),
+                        is_base_page: false,
+                        mechanism_id: Some(self.id),
+                        texture_slot: Some(interior_slot),
+                        uvs: vec![
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                            Vec2::new(0.5, 0.0),
+                        ],
+                    });
+                }
             }
         }
         panels
@@ -1235,13 +1286,63 @@ impl Mechanism {
                     }
                 }
 
+                let mut total_piece_h = gy0 + total_h;
+                // Row 3: Cozy Interior Backdrop Wall (with side glue tabs IL / IR) when textured
+                if let Some(ref prefix) = self.texture_slot {
+                    let iy0 = gy0 + total_h + 8.0;
+                    let iy_bot = iy0 + wall_height;
+                    let ix = tab_w;
+                    // Outer cut + side glue tabs IL / IR
+                    segments.push(Segment2D { a: Vec2::new(ix - tab_w, iy0), b: Vec2::new(ix + width + tab_w, iy0), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(ix + width + tab_w, iy0), b: Vec2::new(ix + width + tab_w, iy_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(ix + width + tab_w, iy_bot), b: Vec2::new(ix - tab_w, iy_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(ix - tab_w, iy_bot), b: Vec2::new(ix - tab_w, iy0), kind: LineKind::Cut });
+                    // Left, center, right Mountain folds
+                    segments.push(Segment2D { a: Vec2::new(ix, iy0), b: Vec2::new(ix, iy_bot), kind: LineKind::Mountain });
+                    segments.push(Segment2D { a: Vec2::new(ix + half_w, iy0), b: Vec2::new(ix + half_w, iy_bot), kind: LineKind::Mountain });
+                    segments.push(Segment2D { a: Vec2::new(ix + width, iy0), b: Vec2::new(ix + width, iy_bot), kind: LineKind::Mountain });
+
+                    glue_tab_fills.push((
+                        [
+                            Vec2::new(ix - tab_w, iy0),
+                            Vec2::new(ix, iy0),
+                            Vec2::new(ix, iy_bot),
+                            Vec2::new(ix - tab_w, iy_bot),
+                        ],
+                        wall_tab,
+                    ));
+                    glue_tab_fills.push((
+                        [
+                            Vec2::new(ix + width, iy0),
+                            Vec2::new(ix + width + tab_w, iy0),
+                            Vec2::new(ix + width + tab_w, iy_bot),
+                            Vec2::new(ix + width, iy_bot),
+                        ],
+                        wall_tab,
+                    ));
+
+                    let iy_mid = f64::midpoint(iy0, iy_bot);
+                    annotations.push((Vec2::new(ix - tab_w * 0.5, iy_mid), "IL".to_string()));
+                    annotations.push((Vec2::new(ix + width + tab_w * 0.5, iy_mid), "IR".to_string()));
+                    annotations.push((Vec2::new(ix + half_w, iy0 + 4.5), "INNENRAUM (BERG)".to_string()));
+                    extra_textures.push(TexturePlacement2D {
+                        slot: format!("{prefix}_interior"),
+                        x: ix,
+                        y: iy0,
+                        w: width,
+                        h: wall_height,
+                        rot_quarters: 0,
+                    });
+                    total_piece_h = iy_bot;
+                }
+
                 let row2_w = 2.0 * (width + 2.0 * tab_w) + 12.0;
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
                     color: self.color,
                     width: strip_w.max(row2_w),
-                    height: gy0 + total_h,
+                    height: total_piece_h,
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
@@ -1503,6 +1604,21 @@ pub struct TextureContour {
     pub points_uv: Vec<Vec2>,
 }
 
+/// An interior window or hinged-door cutout in normalized `[0..=1]` UV coordinates on a texture slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelCutout {
+    pub slot: String,
+    pub u0: f64,
+    pub v0: f64,
+    pub u1: f64,
+    pub v1: f64,
+    /// When `true`, the top of the opening forms a semicircular arch.
+    pub arched: bool,
+    /// When `true`, the left vertical edge is a Mountain fold hinge (swing-open door) instead of a cut.
+    pub hinged_left: bool,
+    pub label: String,
+}
+
 /// Pure-data PopCraft card document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
@@ -1515,6 +1631,8 @@ pub struct Document {
     pub base_texture_slot: Option<String>,
     /// Optional alpha-extracted die-cut silhouette contours keyed by texture slot.
     pub contours: Vec<TextureContour>,
+    /// Optional window and hinged-door cutouts keyed by texture slot.
+    pub cutouts: Vec<PanelCutout>,
     pub next_id: u32,
 }
 
@@ -1527,6 +1645,7 @@ impl Document {
             textures: Vec::new(),
             base_texture_slot: None,
             contours: Vec::new(),
+            cutouts: Vec::new(),
             next_id: 1,
         }
     }
@@ -1552,6 +1671,16 @@ impl Document {
             .iter()
             .find(|c| c.slot == slot)
             .map(|c| c.points_uv.as_slice())
+    }
+
+    /// Adds a window or hinged-door cutout on `cutout.slot`.
+    pub fn add_cutout(&mut self, cutout: PanelCutout) {
+        self.cutouts.push(cutout);
+    }
+
+    /// Returns all window/door cutouts registered for `slot`.
+    pub fn cutouts_for(&self, slot: &str) -> Vec<&PanelCutout> {
+        self.cutouts.iter().filter(|c| c.slot == slot).collect()
     }
 
     /// Creates a starter demo card showcasing a 180° parallel box stage, a nested roof tent
@@ -1886,6 +2015,30 @@ impl Document {
             }
             _ => {}
         }
+
+        // Emit any registered window / hinged-door cutouts onto matching textured regions
+        let mut cutout_segs = Vec::new();
+        for tp in &piece.extra_textures {
+            for cut in self.cutouts_for(&tp.slot) {
+                append_cutout_segments(&mut cutout_segs, cut, tp);
+            }
+        }
+        if let Some(ref slot) = piece.texture_slot
+            && let Some((tx, ty, tw, th)) = piece.texture_rect
+        {
+            let tp = TexturePlacement2D {
+                slot: slot.clone(),
+                x: tx,
+                y: ty,
+                w: tw,
+                h: th,
+                rot_quarters: 0,
+            };
+            for cut in self.cutouts_for(slot) {
+                append_cutout_segments(&mut cutout_segs, cut, &tp);
+            }
+        }
+        piece.segments.extend(cutout_segs);
         piece
     }
 
@@ -2401,6 +2554,65 @@ fn extract_upper_arc_mm(
         .into_iter()
         .map(|p| Vec2::new(gx + p.x * width, gy0 + p.y * total_h))
         .collect()
+}
+
+/// Maps a normalized UV point `(u, v)` into local mm coordinates inside a `TexturePlacement2D`
+/// (accounting for `rot_quarters` clockwise quarter-turns).
+fn uv_to_placement_mm(u: f64, v: f64, tp: &TexturePlacement2D) -> Vec2 {
+    let (rx, ry) = match tp.rot_quarters % 4 {
+        1 => (1.0 - v, u),
+        2 => (1.0 - u, 1.0 - v),
+        3 => (v, 1.0 - u),
+        _ => (u, v),
+    };
+    Vec2::new(tp.x + rx * tp.w, tp.y + ry * tp.h)
+}
+
+/// Emits cut (and optional left-hinge Mountain fold) segments for an interior window or door cutout.
+fn append_cutout_segments(
+    out: &mut Vec<Segment2D>,
+    cut: &PanelCutout,
+    tp: &TexturePlacement2D,
+) {
+    let left_kind = if cut.hinged_left {
+        LineKind::Mountain
+    } else {
+        LineKind::Cut
+    };
+    let u_mid = f64::midpoint(cut.u0, cut.u1);
+    let half_du = (cut.u1 - cut.u0).abs() * 0.5;
+    let arch_h = if cut.arched {
+        half_du.min((cut.v1 - cut.v0).abs() * 0.45)
+    } else {
+        0.0
+    };
+    let v_spring = cut.v0 + arch_h;
+
+    let south_west = uv_to_placement_mm(cut.u0, cut.v1, tp);
+    let south_east = uv_to_placement_mm(cut.u1, cut.v1, tp);
+    let north_west = uv_to_placement_mm(cut.u0, v_spring, tp);
+    let north_east = uv_to_placement_mm(cut.u1, v_spring, tp);
+
+    // Bottom, right, and left edges
+    out.push(Segment2D { a: south_west, b: south_east, kind: LineKind::Cut });
+    out.push(Segment2D { a: south_east, b: north_east, kind: LineKind::Cut });
+    out.push(Segment2D { a: north_west, b: south_west, kind: left_kind });
+
+    // Top edge: straight or 8-segment semicircular arch
+    if cut.arched && arch_h > 1e-4 {
+        let steps = 8usize;
+        let mut prev = north_east;
+        for step in 1..=steps {
+            let ang = (step as f64) * std::f64::consts::PI / (steps as f64);
+            let u = u_mid + half_du * ang.cos();
+            let v = v_spring - arch_h * ang.sin();
+            let cur = uv_to_placement_mm(u, v, tp);
+            out.push(Segment2D { a: prev, b: cur, kind: LineKind::Cut });
+            prev = cur;
+        }
+    } else {
+        out.push(Segment2D { a: north_east, b: north_west, kind: LineKind::Cut });
+    }
 }
 
 /// Undo/Redo command engine mirroring FoldCraft's engine-first architecture.
