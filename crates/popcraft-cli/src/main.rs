@@ -1,7 +1,8 @@
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, Severity};
 use popcraft_io::{
-    OrthoView, load_textured_obj, write_contact_sheet_png, write_pdf, write_project, write_svg,
-    write_textured_popup_pdf,
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, OrthoView, generate_popup_from_model,
+    load_textured_model, load_textured_obj, write_contact_sheet_png, write_pdf, write_project,
+    write_svg, write_textured_popup_pdf,
 };
 use popcraft_viewport::{Camera3D, render_3d_preview_svg};
 use std::env;
@@ -37,6 +38,15 @@ fn main() {
             let out_dir = args.get(3).map_or("examples", String::as_str);
             run_bake(Path::new(obj_arg), Path::new(out_dir));
         }
+        "import" => {
+            let Some(model_arg) = args.get(2) else {
+                eprintln!(
+                    "Usage: popcraft-cli import <model.obj|model.glb|model.zip> [output_dir=examples/imported] [--mode auto|slices|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+                );
+                process::exit(1);
+            };
+            run_import(Path::new(model_arg), &args[3..]);
+        }
         _ => {
             println!("PopCraft CLI (180° Pop-Up Paper Engineering)");
             println!("Usage:");
@@ -44,6 +54,9 @@ fn main() {
             println!("  popcraft-cli export <output.pdf|output.svg|output.popcraft>");
             println!("  popcraft-cli preview [angle_deg=135] [output.svg]");
             println!("  popcraft-cli bake <model.obj> [output_dir=examples]");
+            println!(
+                "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|slices|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+            );
         }
     }
 }
@@ -333,4 +346,133 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
         "1:1-Bastelvorlage (GableHouse PDF) gespeichert: {}",
         sheet_pdf_path.display()
     );
+}
+
+fn run_import(model_path: &Path, extra_args: &[String]) {
+    let mut out_dir_str = "examples/imported".to_string();
+    let mut mode = AutoPopupMode::Auto;
+    let mut layers = 3usize;
+    let mut yaw = 0u8;
+    let mut swap_y_z = false;
+    let mut base_style = BaseCardStyle::ModelTopDown;
+
+    let mut i = 0usize;
+    while i < extra_args.len() {
+        let arg = extra_args[i].as_str();
+        match arg {
+            "--mode" => {
+                if let Some(val) = extra_args.get(i + 1) {
+                    mode = match val.as_str() {
+                        "slices" => AutoPopupMode::DepthSlices { layers },
+                        "house" => AutoPopupMode::GableHouse,
+                        _ => AutoPopupMode::Auto,
+                    };
+                    i += 1;
+                }
+            }
+            "--layers" => {
+                if let Some(val) = extra_args.get(i + 1)
+                    && let Ok(n) = val.parse::<usize>()
+                {
+                    layers = n.clamp(2, 5);
+                    if matches!(mode, AutoPopupMode::DepthSlices { .. }) {
+                        mode = AutoPopupMode::DepthSlices { layers };
+                    }
+                    i += 1;
+                }
+            }
+            "--yaw" => {
+                if let Some(val) = extra_args.get(i + 1)
+                    && let Ok(n) = val.parse::<u8>()
+                {
+                    yaw = n % 4;
+                    i += 1;
+                }
+            }
+            "--swap-yz" => {
+                swap_y_z = true;
+            }
+            "--base" => {
+                if let Some(val) = extra_args.get(i + 1) {
+                    base_style = match val.as_str() {
+                        "meadow" => BaseCardStyle::StorybookMeadow,
+                        "neutral" => BaseCardStyle::NeutralPaper,
+                        _ => BaseCardStyle::ModelTopDown,
+                    };
+                    i += 1;
+                }
+            }
+            other if !other.starts_with("--") => {
+                out_dir_str = other.to_string();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let model = match load_textured_model(model_path) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("Fehler beim Laden von {}: {err}", model_path.display());
+            process::exit(1);
+        }
+    };
+    let sz = model.size();
+    println!(
+        "Universell geladen: {} Dreiecke, {} Textur(en), Grösse ({:.3}, {:.3}, {:.3})",
+        model.tris.len(),
+        1 + model.extra_textures.len(),
+        sz.x,
+        sz.y,
+        sz.z
+    );
+
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("popup");
+    let opts = AutoPopupOptions {
+        title: format!("{stem} (180° Pop-Up)"),
+        mode,
+        base_style,
+        card: CardSpec::default(),
+        yaw_quarters: yaw,
+        swap_y_z,
+        contour_epsilon_px: 2.2,
+    };
+    let res = generate_popup_from_model(&model, &opts);
+
+    let out_dir = Path::new(&out_dir_str);
+    if let Err(err) = fs::create_dir_all(out_dir) {
+        eprintln!("Kann Zielordner {} nicht erstellen: {err}", out_dir.display());
+        process::exit(1);
+    }
+
+    let proj_path = out_dir.join(format!("{stem}.popcraft"));
+    let pdf_path = out_dir.join(format!("{stem}_1to1.pdf"));
+    let svg_path = out_dir.join(format!("{stem}_plotter.svg"));
+
+    if let Err(err) = write_project(&res.doc, &proj_path) {
+        eprintln!("Fehler beim Speichern von {}: {err}", proj_path.display());
+        process::exit(1);
+    }
+    if let Err(err) = write_pdf(&res.doc, &pdf_path) {
+        eprintln!("Fehler beim 1:1-PDF {}: {err}", pdf_path.display());
+        process::exit(1);
+    }
+    if let Err(err) = write_svg(&res.doc, &svg_path) {
+        eprintln!("Fehler beim SVG {}: {err}", svg_path.display());
+        process::exit(1);
+    }
+
+    let issues = res.doc.validate();
+    println!(
+        "Modus: {:?} ({} Ebene(n)) | Validierung: {} Hinweise",
+        res.chosen_mode,
+        res.layer_count,
+        issues.len()
+    );
+    println!("Projekt gespeichert: {}", proj_path.display());
+    println!("4-Seiten 1:1-PDF:    {}", pdf_path.display());
+    println!("Plotter-SVG:         {}", svg_path.display());
 }
