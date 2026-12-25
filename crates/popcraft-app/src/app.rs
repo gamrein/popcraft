@@ -9,9 +9,45 @@ use popcraft_core::{
     SilhouetteKind,
 };
 use popcraft_io::image_codec::{base64_decode, decode_image_bytes};
-use popcraft_io::{pack_pieces, read_project, write_pdf, write_project, write_svg};
+use popcraft_io::{
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, TexturedModel, generate_popup_from_model,
+    load_textured_model, pack_pieces, read_project, write_pdf, write_project, write_svg,
+};
 use popcraft_math::Vec3;
 use popcraft_viewport::{Camera3D, build_sorted_render_polys};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportModeChoice {
+    Auto,
+    DepthSlices,
+    GableHouse,
+}
+
+struct ImportWizardState {
+    model: Option<TexturedModel>,
+    source_name: String,
+    mode: ImportModeChoice,
+    layers: usize,
+    yaw_quarters: u8,
+    swap_y_z: bool,
+    base_style: BaseCardStyle,
+    contour_epsilon_px: f64,
+}
+
+impl Default for ImportWizardState {
+    fn default() -> Self {
+        Self {
+            model: None,
+            source_name: String::new(),
+            mode: ImportModeChoice::Auto,
+            layers: 3,
+            yaw_quarters: 0,
+            swap_y_z: false,
+            base_style: BaseCardStyle::ModelTopDown,
+            contour_epsilon_px: 2.2,
+        }
+    }
+}
 
 /// Root desktop application implementing `eframe::App` for PopCraft.
 pub struct PopCraftApp {
@@ -28,6 +64,7 @@ pub struct PopCraftApp {
     color_cursor: usize,
     gpu_textures: HashMap<String, TextureHandle>,
     textures_dirty: bool,
+    import_state: ImportWizardState,
 }
 
 const PALETTE: [Rgb; 6] = [
@@ -53,11 +90,12 @@ impl PopCraftApp {
             sheet_zoom: 1.0,
             sheet_pan: EguiVec2::ZERO,
             dark_mode: true,
-            status_msg: "Bereit — Ziehen im 3D dreht die Ansicht, Slider steuert den Aufklappwinkel."
+            status_msg: "Bereit — 3D-Modell (.zip/.glb/.obj) importieren oder Beispielkarte bearbeiten."
                 .to_string(),
             color_cursor: 3,
             gpu_textures: HashMap::new(),
             textures_dirty: false,
+            import_state: ImportWizardState::default(),
         }
     }
 
@@ -140,11 +178,66 @@ impl PopCraftApp {
                     self.selected = doc.mechanisms.first().map(|m| m.id);
                     self.engine = CommandEngine::new(doc);
                     self.textures_dirty = true;
+                    self.import_state.model = None;
                     self.status_msg = format!("Projekt geladen: {}", path.display());
                 }
                 Err(err) => self.status_msg = format!("Ladefehler: {err}"),
             }
         }
+    }
+
+    fn import_3d_model_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("3D-Modell (.zip, .glb, .obj)", &["zip", "glb", "obj"])
+            .pick_file()
+        {
+            match load_textured_model(&path) {
+                Ok(model) => {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("3D-Modell")
+                        .to_string();
+                    self.import_state.model = Some(model);
+                    self.import_state.source_name = stem;
+                    self.import_state.yaw_quarters = 0;
+                    self.import_state.swap_y_z = false;
+                    self.rebake_imported_model();
+                }
+                Err(err) => self.status_msg = format!("3D-Importfehler: {err}"),
+            }
+        }
+    }
+
+    fn rebake_imported_model(&mut self) {
+        let Some(ref model) = self.import_state.model else {
+            return;
+        };
+        let mode = match self.import_state.mode {
+            ImportModeChoice::Auto => AutoPopupMode::Auto,
+            ImportModeChoice::DepthSlices => AutoPopupMode::DepthSlices {
+                layers: self.import_state.layers.clamp(2, 5),
+            },
+            ImportModeChoice::GableHouse => AutoPopupMode::GableHouse,
+        };
+        let opts = AutoPopupOptions {
+            title: format!("{} (180° Pop-Up)", self.import_state.source_name),
+            mode,
+            base_style: self.import_state.base_style,
+            card: self.engine.doc.card.clone(),
+            yaw_quarters: self.import_state.yaw_quarters,
+            swap_y_z: self.import_state.swap_y_z,
+            contour_epsilon_px: self.import_state.contour_epsilon_px,
+        };
+        let res = generate_popup_from_model(model, &opts);
+        let issues = res.doc.validate().len();
+        self.selected = res.doc.mechanisms.first().map(|m| m.id);
+        self.engine = CommandEngine::new(res.doc);
+        self.textures_dirty = true;
+        self.status_msg = format!(
+            "3D-Import '{}' gebacken ({:?}, {} Ebene(n), {} Hinweise)",
+            self.import_state.source_name, res.chosen_mode, res.layer_count, issues
+        );
     }
 
     fn draw_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -179,6 +272,9 @@ impl PopCraftApp {
             }
 
             ui.separator();
+            if ui.button("3D-Modell importieren…").clicked() {
+                self.import_3d_model_dialog();
+            }
             if ui.button("Öffnen").clicked() {
                 self.open_project_dialog();
             }
@@ -208,6 +304,150 @@ impl PopCraftApp {
 
     fn draw_inspector(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // Interactive 3D-to-Pop-Up Import Wizard
+            let model_info = self
+                .import_state
+                .model
+                .as_ref()
+                .map(|m| (m.tris.len(), 1 + m.extra_textures.len()));
+            if let Some((tri_count, tex_count)) = model_info {
+                let mut rebake = false;
+                let mut pick_new = false;
+                let mut close_wizard = false;
+
+                ui.heading("3D-Import-Assistent");
+                ui.label(format!(
+                    "{} ({tri_count} Dreiecke, {tex_count} Textur(en))",
+                    self.import_state.source_name
+                ));
+
+                ui.horizontal(|ui| {
+                    ui.label("Modus:");
+                    if ui
+                        .selectable_value(&mut self.import_state.mode, ImportModeChoice::Auto, "Auto")
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.mode,
+                            ImportModeChoice::DepthSlices,
+                            "Tiefen-Kulisse",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.mode,
+                            ImportModeChoice::GableHouse,
+                            "3D-Haus",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                });
+
+                if self.import_state.mode != ImportModeChoice::GableHouse
+                    && ui
+                        .add(
+                            egui::Slider::new(&mut self.import_state.layers, 2..=5)
+                                .text("Tiefen-Ebenen"),
+                        )
+                        .changed()
+                {
+                    rebake = true;
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Ausrichtung:");
+                    if ui.small_button("↶ -90°").clicked() {
+                        self.import_state.yaw_quarters = (self.import_state.yaw_quarters + 3) % 4;
+                        rebake = true;
+                    }
+                    if ui.small_button("↷ +90°").clicked() {
+                        self.import_state.yaw_quarters = (self.import_state.yaw_quarters + 1) % 4;
+                        rebake = true;
+                    }
+                    ui.label(format!("{}°", u16::from(self.import_state.yaw_quarters) * 90));
+                });
+
+                if ui
+                    .checkbox(&mut self.import_state.swap_y_z, "Y/Z tauschen (Blender Z-up)")
+                    .changed()
+                {
+                    rebake = true;
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Grundkarte:");
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.base_style,
+                            BaseCardStyle::ModelTopDown,
+                            "Draufsicht",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.base_style,
+                            BaseCardStyle::StorybookMeadow,
+                            "Wiese",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.base_style,
+                            BaseCardStyle::NeutralPaper,
+                            "Neutral",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                });
+
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.import_state.contour_epsilon_px, 0.8..=6.0)
+                            .text("Kontur-Glättung (px)"),
+                    )
+                    .changed()
+                {
+                    rebake = true;
+                }
+
+                ui.horizontal(|ui| {
+                    if ui.button("Neu backen").clicked() {
+                        rebake = true;
+                    }
+                    if ui.button("Anderes 3D-Modell…").clicked() {
+                        pick_new = true;
+                    }
+                    if ui.small_button("Schliessen").clicked() {
+                        close_wizard = true;
+                    }
+                });
+
+                if pick_new {
+                    self.import_3d_model_dialog();
+                } else if close_wizard {
+                    self.import_state.model = None;
+                } else if rebake {
+                    self.rebake_imported_model();
+                }
+                ui.separator();
+            }
+
             ui.heading("Kartenformat");
             ui.add(
                 egui::Slider::new(&mut self.engine.doc.card.page_width_mm, 80.0..=260.0)
