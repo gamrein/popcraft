@@ -200,6 +200,8 @@ pub struct CutPiece2D {
     pub texture_rect: Option<(f64, f64, f64, f64)>,
     /// Additional textured regions for multi-panel pieces like `GableHouse`.
     pub extra_textures: Vec<TexturePlacement2D>,
+    /// Optional color-tinted glue-tab quads `(quad_mm, fill_rgb)` drawn underneath fold/cut lines.
+    pub glue_tab_fills: Vec<([Vec2; 4], Rgb)>,
 }
 
 /// A 2D texture placement on a cut piece, with optional 90° clockwise quarter-turn rotation.
@@ -785,6 +787,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::ParallelTent {
@@ -823,6 +826,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::VFold {
@@ -892,6 +896,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::AsymmetricVFold {
@@ -961,6 +966,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::FloatingPlane {
@@ -1017,6 +1023,7 @@ impl Mechanism {
                     texture_slot: self.texture_slot.clone(),
                     texture_rect: Some((0.0, 0.0, width, height)),
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::SideWall {
@@ -1047,6 +1054,7 @@ impl Mechanism {
                     texture_slot: self.texture_slot.clone(),
                     texture_rect: Some((0.0, 0.0, w, height)),
                     extra_textures: Vec::new(),
+                    glue_tab_fills: Vec::new(),
                 }
             }
             MechanismKind::GableHouse {
@@ -1106,6 +1114,30 @@ impl Mechanism {
                 let gy0 = house_len + gap;
                 let total_h = wall_height + roof_height;
                 let mut extra_textures = Vec::new();
+                // Color-tinted glue tabs: meadow green for base tabs 1L/1R (blend into garden),
+                // warm cream for gable side tabs FL/FR/RL/RR (blend into interior walls).
+                let meadow_tab = Rgb::new(152, 186, 114);
+                let wall_tab = Rgb::new(236, 224, 198);
+                let mut glue_tab_fills = vec![
+                    (
+                        [
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(tab_w, 0.0),
+                            Vec2::new(tab_w, house_len),
+                            Vec2::new(0.0, house_len),
+                        ],
+                        meadow_tab,
+                    ),
+                    (
+                        [
+                            Vec2::new(x5, 0.0),
+                            Vec2::new(strip_w, 0.0),
+                            Vec2::new(strip_w, house_len),
+                            Vec2::new(x5, house_len),
+                        ],
+                        meadow_tab,
+                    ),
+                ];
                 if let Some(ref prefix) = self.texture_slot {
                     // Rotate strip textures 90° CW (left side) / 270° CW (right side) so ground meets
                     // tabs 1L/1R, eaves meet roof eaves, and ridge meets ridge without distortion.
@@ -1167,6 +1199,25 @@ impl Mechanism {
                     segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_eave), b: Vec2::new(gx + width + tab_w, y_bot), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_bot), b: Vec2::new(gx + width, y_bot), kind: LineKind::Cut });
 
+                    glue_tab_fills.push((
+                        [
+                            Vec2::new(gx - tab_w, y_eave),
+                            Vec2::new(gx, y_eave),
+                            Vec2::new(gx, y_bot),
+                            Vec2::new(gx - tab_w, y_bot),
+                        ],
+                        wall_tab,
+                    ));
+                    glue_tab_fills.push((
+                        [
+                            Vec2::new(gx + width, y_eave),
+                            Vec2::new(gx + width + tab_w, y_eave),
+                            Vec2::new(gx + width + tab_w, y_bot),
+                            Vec2::new(gx + width, y_bot),
+                        ],
+                        wall_tab,
+                    ));
+
                     let tab_mid_y = f64::midpoint(y_eave, y_bot);
                     annotations.push((Vec2::new(gx - tab_w * 0.5, tab_mid_y), (*tab_l).to_string()));
                     annotations.push((Vec2::new(gx + width + tab_w * 0.5, tab_mid_y), (*tab_r).to_string()));
@@ -1197,6 +1248,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures,
+                    glue_tab_fills,
                 }
             }
         }
@@ -1459,6 +1511,8 @@ pub struct Document {
     pub mechanisms: Vec<Mechanism>,
     /// Self-contained Base64-encoded PNG textures embedded in `.popcraft` files.
     pub textures: Vec<EmbeddedTexture>,
+    /// Optional embedded texture slot printed full-bleed across the unfolded base card spread.
+    pub base_texture_slot: Option<String>,
     /// Optional alpha-extracted die-cut silhouette contours keyed by texture slot.
     pub contours: Vec<TextureContour>,
     pub next_id: u32,
@@ -1471,9 +1525,15 @@ impl Document {
             card,
             mechanisms: Vec::new(),
             textures: Vec::new(),
+            base_texture_slot: None,
             contours: Vec::new(),
             next_id: 1,
         }
+    }
+
+    /// Assigns an embedded texture slot to the full-bleed unfolded base card spread.
+    pub fn set_base_texture(&mut self, slot: impl Into<String>) {
+        self.base_texture_slot = Some(slot.into());
     }
 
     /// Inserts or replaces a normalized UV die-cut contour for `slot`.
@@ -1647,6 +1707,27 @@ impl Document {
         let w = self.card.page_width_mm;
         let h = self.card.page_height_mm;
         let paper_color = Rgb::new(244, 240, 232);
+        let base_slot = self.base_texture_slot.clone();
+        let left_uvs = if base_slot.is_some() {
+            vec![
+                Vec2::new(0.5, 1.0),
+                Vec2::new(0.5, 0.0),
+                Vec2::new(0.0, 0.0),
+                Vec2::new(0.0, 1.0),
+            ]
+        } else {
+            Vec::new()
+        };
+        let right_uvs = if base_slot.is_some() {
+            vec![
+                Vec2::new(0.5, 1.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.5, 0.0),
+            ]
+        } else {
+            Vec::new()
+        };
         let mut panels = vec![
             Panel3D {
                 vertices: vec![
@@ -1659,8 +1740,8 @@ impl Document {
                 label: "Linke Seite".to_string(),
                 is_base_page: true,
                 mechanism_id: None,
-                texture_slot: None,
-                uvs: Vec::new(),
+                texture_slot: base_slot.clone(),
+                uvs: left_uvs,
             },
             Panel3D {
                 vertices: vec![
@@ -1673,8 +1754,8 @@ impl Document {
                 label: "Rechte Seite".to_string(),
                 is_base_page: true,
                 mechanism_id: None,
-                texture_slot: None,
-                uvs: Vec::new(),
+                texture_slot: base_slot,
+                uvs: right_uvs,
             },
         ];
 
