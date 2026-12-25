@@ -129,6 +129,9 @@ pub fn serialize_project(doc: &Document) -> String {
     for t in &doc.textures {
         let _ = writeln!(s, "tex={}|{}", escape_field(&t.slot), t.png_base64);
     }
+    if let Some(ref bslot) = doc.base_texture_slot {
+        let _ = writeln!(s, "btex={}", escape_field(bslot));
+    }
     for c in &doc.contours {
         let pts: Vec<String> = c
             .points_uv
@@ -152,6 +155,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
     let mut card = CardSpec::default();
     let mut mechanisms = Vec::new();
     let mut textures = Vec::new();
+    let mut base_texture_slot = None;
     let mut contours = Vec::new();
     let mut max_id = 0u32;
 
@@ -289,6 +293,8 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                 slot: unescape_field(slot),
                 png_base64: b64.to_string(),
             });
+        } else if let Some(val) = line.strip_prefix("btex=") {
+            base_texture_slot = Some(unescape_field(val));
         } else if let Some(val) = line.strip_prefix("contour=")
             && let Some((slot, pts_str)) = val.split_once('|')
         {
@@ -314,6 +320,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
         card,
         mechanisms,
         textures,
+        base_texture_slot,
         contours,
         next_id: max_id + 1,
     })
