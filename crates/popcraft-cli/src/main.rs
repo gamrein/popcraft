@@ -1,14 +1,35 @@
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, Severity};
 use popcraft_io::{
-    AutoPopupMode, AutoPopupOptions, BaseCardStyle, OrthoView, generate_popup_from_model,
-    load_textured_model, load_textured_obj, write_contact_sheet_png, write_pdf, write_project,
-    write_svg, write_textured_popup_pdf,
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, OrthoView, detect_is_z_up,
+    generate_popup_from_model, load_textured_model, load_textured_obj, write_contact_sheet_png,
+    write_pdf, write_project, write_svg, write_textured_popup_pdf,
 };
 use popcraft_viewport::{Camera3D, render_3d_preview_svg};
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process;
+
+fn ensure_dir(dir: &Path) {
+    if !dir.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(dir)
+    {
+        eprintln!("Kann Zielordner {} nicht erstellen: {err}", dir.display());
+        process::exit(1);
+    }
+}
+
+fn mode_label_de(mode: AutoPopupMode) -> String {
+    match mode {
+        AutoPopupMode::Auto => "Automatisch".to_string(),
+        AutoPopupMode::MultiStyle => "Multi-Style (Box/Step/Tent/V-Fold)".to_string(),
+        AutoPopupMode::DepthSlices { layers } => format!("Tiefen-Ebenen ({layers} Schichten)"),
+        AutoPopupMode::CrossSlices { layers } => {
+            format!("Kreuz-/Schicht-Modell ({layers} Schichten)")
+        }
+        AutoPopupMode::GableHouse => "3D-Giebelhaus".to_string(),
+    }
+}
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -41,7 +62,7 @@ fn main() {
         "import" => {
             let Some(model_arg) = args.get(2) else {
                 eprintln!(
-                    "Usage: popcraft-cli import <model.obj|model.glb|model.zip> [output_dir=examples/imported] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+                    "Usage: popcraft-cli import <model.obj|model.glb|model.zip> [output_dir=examples/imported] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz|--auto-up] [--base top|meadow|neutral]"
                 );
                 process::exit(1);
             };
@@ -55,7 +76,7 @@ fn main() {
             println!("  popcraft-cli preview [angle_deg=135] [output.svg]");
             println!("  popcraft-cli bake <model.obj> [output_dir=examples]");
             println!(
-                "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+                "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz|--auto-up] [--base top|meadow|neutral]"
             );
         }
     }
@@ -105,10 +126,8 @@ fn run_inspect() {
 
 fn run_export(path: &Path) {
     let doc = Document::sample_stage_card();
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent);
     }
     let res = match path.extension().and_then(|e| e.to_str()) {
         Some("svg") => write_svg(&doc, path),
@@ -131,10 +150,8 @@ fn run_export(path: &Path) {
 
 fn run_preview(angle_deg: f64, path: &Path) {
     let doc = Document::sample_stage_card();
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent);
     }
     let svg = render_3d_preview_svg(&doc, angle_deg, 840.0, 540.0, Camera3D::default());
     if let Err(err) = fs::write(path, svg) {
@@ -148,7 +165,7 @@ fn run_preview(angle_deg: f64, path: &Path) {
 }
 
 fn run_bake(obj_path: &Path, out_dir: &Path) {
-    let _ = fs::create_dir_all(out_dir);
+    ensure_dir(out_dir);
     let model = match load_textured_obj(obj_path) {
         Ok(m) => m,
         Err(err) => {
@@ -354,6 +371,7 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
     let mut layers = 3usize;
     let mut yaw = 0u8;
     let mut swap_y_z = false;
+    let mut auto_up = false;
     let mut base_style = BaseCardStyle::ModelTopDown;
 
     let mut i = 0usize;
@@ -361,55 +379,85 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
         let arg = extra_args[i].as_str();
         match arg {
             "--mode" => {
-                if let Some(val) = extra_args.get(i + 1) {
-                    mode = match val.as_str() {
-                        "slices" => AutoPopupMode::DepthSlices { layers },
-                        "cross" => AutoPopupMode::CrossSlices { layers },
-                        "multi" => AutoPopupMode::MultiStyle,
-                        "house" => AutoPopupMode::GableHouse,
-                        _ => AutoPopupMode::Auto,
-                    };
-                    i += 1;
-                }
+                let Some(val) = extra_args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --mode (erlaubt: auto|multi|slices|cross|house)");
+                    process::exit(1);
+                };
+                mode = match val.as_str() {
+                    "auto" => AutoPopupMode::Auto,
+                    "slices" => AutoPopupMode::DepthSlices { layers },
+                    "cross" => AutoPopupMode::CrossSlices { layers },
+                    "multi" => AutoPopupMode::MultiStyle,
+                    "house" => AutoPopupMode::GableHouse,
+                    other => {
+                        eprintln!(
+                            "Ungültiger Wert für --mode: '{other}' (erlaubt: auto|multi|slices|cross|house)"
+                        );
+                        process::exit(1);
+                    }
+                };
+                i += 1;
             }
             "--layers" => {
-                if let Some(val) = extra_args.get(i + 1)
-                    && let Ok(n) = val.parse::<usize>()
-                {
-                    layers = n.clamp(2, 5);
-                    if matches!(mode, AutoPopupMode::DepthSlices { .. }) {
-                        mode = AutoPopupMode::DepthSlices { layers };
-                    } else if matches!(mode, AutoPopupMode::CrossSlices { .. }) {
-                        mode = AutoPopupMode::CrossSlices { layers };
-                    }
-                    i += 1;
+                let Some(val) = extra_args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --layers (erlaubt: 2..=5)");
+                    process::exit(1);
+                };
+                let Ok(n) = val.parse::<usize>() else {
+                    eprintln!("Ungültige Zahl für --layers: '{val}' (erlaubt: 2..=5)");
+                    process::exit(1);
+                };
+                layers = n.clamp(2, 5);
+                if matches!(mode, AutoPopupMode::DepthSlices { .. }) {
+                    mode = AutoPopupMode::DepthSlices { layers };
+                } else if matches!(mode, AutoPopupMode::CrossSlices { .. }) {
+                    mode = AutoPopupMode::CrossSlices { layers };
                 }
+                i += 1;
             }
             "--yaw" => {
-                if let Some(val) = extra_args.get(i + 1)
-                    && let Ok(n) = val.parse::<u8>()
-                {
-                    yaw = n % 4;
-                    i += 1;
-                }
+                let Some(val) = extra_args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --yaw (erlaubt: 0..=3)");
+                    process::exit(1);
+                };
+                let Ok(n) = val.parse::<u8>() else {
+                    eprintln!("Ungültige Zahl für --yaw: '{val}' (erlaubt: 0..=3)");
+                    process::exit(1);
+                };
+                yaw = n % 4;
+                i += 1;
             }
             "--swap-yz" => {
                 swap_y_z = true;
             }
-            "--base" => {
-                if let Some(val) = extra_args.get(i + 1) {
-                    base_style = match val.as_str() {
-                        "meadow" => BaseCardStyle::StorybookMeadow,
-                        "neutral" => BaseCardStyle::NeutralPaper,
-                        _ => BaseCardStyle::ModelTopDown,
-                    };
-                    i += 1;
-                }
+            "--auto-up" => {
+                auto_up = true;
             }
-            other if !other.starts_with("--") => {
+            "--base" => {
+                let Some(val) = extra_args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --base (erlaubt: top|meadow|neutral)");
+                    process::exit(1);
+                };
+                base_style = match val.as_str() {
+                    "top" => BaseCardStyle::ModelTopDown,
+                    "meadow" => BaseCardStyle::StorybookMeadow,
+                    "neutral" => BaseCardStyle::NeutralPaper,
+                    other => {
+                        eprintln!(
+                            "Ungültiger Wert für --base: '{other}' (erlaubt: top|meadow|neutral)"
+                        );
+                        process::exit(1);
+                    }
+                };
+                i += 1;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Unbekannte Option: '{other}'");
+                process::exit(1);
+            }
+            other => {
                 out_dir_str = other.to_string();
             }
-            _ => {}
         }
         i += 1;
     }
@@ -421,6 +469,17 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
             process::exit(1);
         }
     };
+    if auto_up && !swap_y_z {
+        swap_y_z = detect_is_z_up(&model);
+        println!(
+            "Auto-Up-Erkennung: {}",
+            if swap_y_z {
+                "Z-up erkannt -> Y/Z getauscht"
+            } else {
+                "Y-up erkannt -> unverändert"
+            }
+        );
+    }
     let sz = model.size();
     println!(
         "Universell geladen: {} Dreiecke, {} Textur(en), Grösse ({:.3}, {:.3}, {:.3})",
@@ -447,10 +506,7 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
     let res = generate_popup_from_model(&model, &opts);
 
     let out_dir = Path::new(&out_dir_str);
-    if let Err(err) = fs::create_dir_all(out_dir) {
-        eprintln!("Kann Zielordner {} nicht erstellen: {err}", out_dir.display());
-        process::exit(1);
-    }
+    ensure_dir(out_dir);
 
     let proj_path = out_dir.join(format!("{stem}.popcraft"));
     let pdf_path = out_dir.join(format!("{stem}_1to1.pdf"));
@@ -470,12 +526,24 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
     }
 
     let issues = res.doc.validate();
+    let collisions = res.doc.check_collisions();
     println!(
-        "Modus: {:?} ({} Ebene(n)) | Validierung: {} Hinweise",
-        res.chosen_mode,
+        "Modus: {} ({} Ebene(n)) | Validierung: {} Hinweise | Kollisionen: {}",
+        mode_label_de(res.chosen_mode),
         res.layer_count,
-        issues.len()
+        issues.len(),
+        collisions.len()
     );
+    for issue in &issues {
+        let tag = match issue.severity {
+            Severity::Warning => "WARNUNG",
+            Severity::Error => "FEHLER",
+        };
+        println!("  [{tag}] #{}: {}", issue.mechanism_id.0, issue.message);
+    }
+    for col in &collisions {
+        println!("  [KOLLISION] {}", col.message);
+    }
     println!("Projekt gespeichert: {}", proj_path.display());
     println!("4-Seiten 1:1-PDF:    {}", pdf_path.display());
     println!("Plotter-SVG:         {}", svg_path.display());

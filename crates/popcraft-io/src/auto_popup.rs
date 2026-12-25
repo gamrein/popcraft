@@ -11,7 +11,7 @@
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, SilhouetteKind};
 
 use crate::contour::extract_alpha_contour;
-use crate::image_codec::{base64_encode, encode_png};
+use crate::image_codec::encode_png_base64 as encode_b64;
 use crate::popup_baker::{
     OrthoView, TexturedModel, bake_cozy_interior_texture, bake_garden_spread_texture,
     render_ortho_depth_slice, render_ortho_view,
@@ -83,6 +83,30 @@ pub struct AutoPopupResult {
     pub layer_count: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ResolvedAutoMode {
+    GableHouse,
+    DepthSlices(usize),
+    CrossSlices(usize),
+    MultiStyle,
+}
+
+/// Detects whether a loaded 3D model is Z-up (common in Blender/CAD exports)
+/// rather than Y-up by comparing area-weighted normal projections onto Z and Y.
+pub fn detect_is_z_up(model: &TexturedModel) -> bool {
+    let mut sum_z = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    for tri in &model.tris {
+        let e1 = tri.verts[1] - tri.verts[0];
+        let e2 = tri.verts[2] - tri.verts[0];
+        let n = e1.cross(e2);
+        // |n| = 2 * tri_area, so |n.z| and |n.y| are exact area-weighted projections.
+        sum_z += n.z.abs();
+        sum_y += n.y.abs();
+    }
+    sum_z > 1e-6 && sum_z > sum_y * 1.4
+}
+
 /// Generates a complete, flat-folding 180° PopCraft [`Document`] from any [`TexturedModel`].
 pub fn generate_popup_from_model(
     source_model: &TexturedModel,
@@ -99,24 +123,26 @@ pub fn generate_popup_from_model(
     let resolved_mode = match opts.mode {
         AutoPopupMode::Auto => {
             if looks_like_gable_house(&model) {
-                AutoPopupMode::GableHouse
+                ResolvedAutoMode::GableHouse
             } else {
-                AutoPopupMode::DepthSlices { layers: 3 }
+                ResolvedAutoMode::DepthSlices(3)
             }
         }
-        other => other,
+        AutoPopupMode::GableHouse => ResolvedAutoMode::GableHouse,
+        AutoPopupMode::DepthSlices { layers } => ResolvedAutoMode::DepthSlices(layers.clamp(2, 5)),
+        AutoPopupMode::CrossSlices { layers } => ResolvedAutoMode::CrossSlices(layers.clamp(2, 5)),
+        AutoPopupMode::MultiStyle => ResolvedAutoMode::MultiStyle,
     };
 
     match resolved_mode {
-        AutoPopupMode::GableHouse => generate_gable_house_popup(&model, opts),
-        AutoPopupMode::DepthSlices { layers } => {
-            generate_depth_slices_popup_inner(&model, opts, layers.clamp(2, 5), false)
+        ResolvedAutoMode::GableHouse => generate_gable_house_popup(&model, opts),
+        ResolvedAutoMode::DepthSlices(layers) => {
+            generate_depth_slices_popup_inner(&model, opts, layers, false)
         }
-        AutoPopupMode::CrossSlices { layers } => {
-            generate_depth_slices_popup_inner(&model, opts, layers.clamp(2, 5), true)
+        ResolvedAutoMode::CrossSlices(layers) => {
+            generate_depth_slices_popup_inner(&model, opts, layers, true)
         }
-        AutoPopupMode::MultiStyle => crate::multi_style::generate_multi_style_popup(&model, opts),
-        AutoPopupMode::Auto => unreachable!(),
+        ResolvedAutoMode::MultiStyle => crate::multi_style::generate_multi_style_popup(&model, opts),
     }
 }
 
@@ -139,7 +165,8 @@ fn looks_like_gable_house(model: &TexturedModel) -> bool {
     lower_w > 0.35 && upper_w < lower_w * 0.72 && top_w < lower_w * 0.45
 }
 
-/// Samples normalized X-width (`0..=1`) across `bins` vertical Y-bands from bottom (0) to top (`bins-1`).
+/// Samples normalized X-width (`0..=1`) across `bins` vertical Y-bands from bottom (0) to top (`bins-1`)
+/// using exact triangle-edge intersections against band midplanes to avoid vertex-only holes.
 fn horizontal_width_profile(model: &TexturedModel, bins: usize) -> Vec<f64> {
     let sz = model.size();
     let span_x = sz.x.max(1e-6);
@@ -147,11 +174,42 @@ fn horizontal_width_profile(model: &TexturedModel, bins: usize) -> Vec<f64> {
     let mut min_xs = vec![f64::INFINITY; bins];
     let mut max_xs = vec![f64::NEG_INFINITY; bins];
     for tri in &model.tris {
-        for &v in &tri.verts {
-            let fy = ((v.y - model.min.y) / span_y).clamp(0.0, 0.9999);
-            let b = (fy * (bins as f64)) as usize;
-            min_xs[b] = min_xs[b].min(v.x);
-            max_xs[b] = max_xs[b].max(v.x);
+        let ty_min = tri.verts[0].y.min(tri.verts[1].y).min(tri.verts[2].y);
+        let ty_max = tri.verts[0].y.max(tri.verts[1].y).max(tri.verts[2].y);
+        let b0 = (((ty_min - model.min.y) / span_y) * (bins as f64))
+            .floor()
+            .clamp(0.0, (bins - 1) as f64) as usize;
+        let b1 = (((ty_max - model.min.y) / span_y) * (bins as f64))
+            .floor()
+            .clamp(0.0, (bins - 1) as f64) as usize;
+        for b in b0..=b1 {
+            let y0 = model.min.y + (b as f64) / (bins as f64) * span_y;
+            let y1 = model.min.y + ((b + 1) as f64) / (bins as f64) * span_y;
+            let y_mid = f64::midpoint(y0, y1);
+            // Include vertices inside the Y-band
+            for &v in &tri.verts {
+                if v.y >= y0 && v.y <= y1 {
+                    min_xs[b] = min_xs[b].min(v.x);
+                    max_xs[b] = max_xs[b].max(v.x);
+                }
+            }
+            // Include triangle edge intersections with the band midplane (prevents 0.0 holes on tall walls)
+            for &(a, c) in &[
+                (tri.verts[0], tri.verts[1]),
+                (tri.verts[1], tri.verts[2]),
+                (tri.verts[2], tri.verts[0]),
+            ] {
+                if (a.y <= y_mid && c.y >= y_mid) || (c.y <= y_mid && a.y >= y_mid) {
+                    let dy = c.y - a.y;
+                    let x = if dy.abs() > 1e-12 {
+                        a.x + ((y_mid - a.y) / dy) * (c.x - a.x)
+                    } else {
+                        f64::midpoint(a.x, c.x)
+                    };
+                    min_xs[b] = min_xs[b].min(x);
+                    max_xs[b] = max_xs[b].max(x);
+                }
+            }
         }
     }
     (0..bins)
@@ -577,11 +635,6 @@ pub(crate) fn apply_base_card_style(
             doc.set_base_texture("base_spread");
         }
     }
-}
-
-fn encode_b64(img: &TextureImage) -> String {
-    let png = encode_png(img);
-    base64_encode(&png)
 }
 
 #[cfg(test)]

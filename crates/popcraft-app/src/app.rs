@@ -86,6 +86,19 @@ pub struct PopCraftApp {
     textures_dirty: bool,
     import_state: ImportWizardState,
     cutout_editor: CutoutEditorState,
+    dirty: bool,
+}
+
+fn mode_label_de(mode: AutoPopupMode) -> String {
+    match mode {
+        AutoPopupMode::Auto => "Automatisch".to_string(),
+        AutoPopupMode::MultiStyle => "Multi-Style (Box/Step/Tent/V-Fold)".to_string(),
+        AutoPopupMode::DepthSlices { layers } => format!("Tiefen-Ebenen ({layers} Schichten)"),
+        AutoPopupMode::CrossSlices { layers } => {
+            format!("Kreuz-/Schicht-Modell ({layers} Schichten)")
+        }
+        AutoPopupMode::GableHouse => "3D-Giebelhaus".to_string(),
+    }
 }
 
 const PALETTE: [Rgb; 6] = [
@@ -118,6 +131,7 @@ impl PopCraftApp {
             textures_dirty: false,
             import_state: ImportWizardState::default(),
             cutout_editor: CutoutEditorState::default(),
+            dirty: false,
         }
     }
 
@@ -214,7 +228,10 @@ impl PopCraftApp {
             .save_file()
         {
             match write_project(&self.engine.doc, &path) {
-                Ok(()) => self.status_msg = format!("Projekt gespeichert: {}", path.display()),
+                Ok(()) => {
+                    self.dirty = false;
+                    self.status_msg = format!("Projekt gespeichert: {}", path.display());
+                }
                 Err(err) => self.status_msg = format!("Speicherfehler: {err}"),
             }
         }
@@ -230,6 +247,7 @@ impl PopCraftApp {
                     self.selected = doc.mechanisms.first().map(|m| m.id);
                     self.engine = CommandEngine::new(doc);
                     self.textures_dirty = true;
+                    self.dirty = false;
                     self.import_state.model = None;
                     self.import_state.show_raw_3d_model = false;
                     self.import_state.raw_model_textures.clear();
@@ -298,19 +316,47 @@ impl PopCraftApp {
         self.selected = res.doc.mechanisms.first().map(|m| m.id);
         self.engine = CommandEngine::new(res.doc);
         self.textures_dirty = true;
+        self.dirty = true;
         self.cutout_editor.selected_index = None;
         self.cutout_editor.drag_target = None;
         self.cutout_editor.drag_start_uv = None;
         self.cutout_editor.drag_cur_uv = None;
         self.status_msg = format!(
-            "3D-Import '{}' gebacken ({:?}, {} Ebene(n), {} Hinweise)",
-            self.import_state.source_name, res.chosen_mode, res.layer_count, issues
+            "3D-Import '{}' gebacken ({}, {} Ebene(n), {} Hinweise)",
+            self.import_state.source_name,
+            mode_label_de(res.chosen_mode),
+            res.layer_count,
+            issues
         );
+    }
+
+    fn perform_undo(&mut self) {
+        if self.engine.undo() {
+            self.textures_dirty = true;
+            self.dirty = true;
+            if let Some(idx) = self.cutout_editor.selected_index
+                && idx >= self.engine.doc.cutouts.len()
+            {
+                self.cutout_editor.selected_index = None;
+            }
+        }
+    }
+
+    fn perform_redo(&mut self) {
+        if self.engine.redo() {
+            self.textures_dirty = true;
+            self.dirty = true;
+            if let Some(idx) = self.cutout_editor.selected_index
+                && idx >= self.engine.doc.cutouts.len()
+            {
+                self.cutout_editor.selected_index = None;
+            }
+        }
     }
 
     fn draw_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.heading("PopCraft");
+            ui.heading(if self.dirty { "PopCraft *" } else { "PopCraft" });
             ui.separator();
 
             let play_label = if self.playing { "⏸ Pause" } else { "▶ Animation" };
@@ -332,21 +378,11 @@ impl PopCraftApp {
             }
 
             ui.separator();
-            if ui.button("↶ Undo").clicked() && self.engine.undo() {
-                self.textures_dirty = true;
-                if let Some(idx) = self.cutout_editor.selected_index
-                    && idx >= self.engine.doc.cutouts.len()
-                {
-                    self.cutout_editor.selected_index = None;
-                }
+            if ui.button("↶ Undo").clicked() {
+                self.perform_undo();
             }
-            if ui.button("↷ Redo").clicked() && self.engine.redo() {
-                self.textures_dirty = true;
-                if let Some(idx) = self.cutout_editor.selected_index
-                    && idx >= self.engine.doc.cutouts.len()
-                {
-                    self.cutout_editor.selected_index = None;
-                }
+            if ui.button("↷ Redo").clicked() {
+                self.perform_redo();
             }
 
             ui.separator();
@@ -689,13 +725,31 @@ impl PopCraftApp {
                         kind: MechanismKind::GableHouse {
                             y_min: 48.0,
                             y_max: 118.0,
-                            width: 76.0,
-                            wall_height: 44.0,
-                            roof_height: 38.0,
+                            width: 70.0,
+                            wall_height: 42.0,
+                            roof_height: 34.0,
                             eaves_overhang: 5.0,
                         },
                     });
                     self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                    self.dirty = true;
+                }
+                if ui.button("+ Seitenwand").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Seitenwand {n}"),
+                        color: col,
+                        kind: MechanismKind::SideWall {
+                            is_right: false,
+                            x_offset: 36.0,
+                            y_min: 48.0,
+                            y_max: 118.0,
+                            height: 44.0,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                    self.dirty = true;
                 }
             });
 
@@ -976,7 +1030,15 @@ impl PopCraftApp {
                         Severity::Warning => Color32::from_rgb(251, 191, 36),
                         Severity::Error => Color32::from_rgb(248, 113, 113),
                     };
-                    ui.colored_label(color, format!("• {}", issue.message));
+                    let resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("• {}", issue.message)).color(color),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if resp.clicked() {
+                        self.selected = Some(issue.mechanism_id);
+                    }
                 }
                 for col in collisions {
                     ui.colored_label(
@@ -1990,10 +2052,47 @@ impl PopCraftApp {
                 Color32::from_rgba_unmultiplied(241, 245, 249, 230)
             },
         );
+        let has_gable = self
+            .engine
+            .doc
+            .mechanisms
+            .iter()
+            .any(|m| matches!(m.kind, MechanismKind::GableHouse { .. }));
+        let has_cross_model = self
+            .engine
+            .doc
+            .mechanisms
+            .iter()
+            .any(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
+            && self
+                .engine
+                .doc
+                .mechanisms
+                .iter()
+                .any(|m| matches!(m.kind, MechanismKind::SideWall { .. }));
+        let has_multi_style = !has_gable
+            && self.engine.doc.mechanisms.iter().any(|m| {
+                matches!(
+                    m.kind,
+                    MechanismKind::ParallelBox { .. }
+                        | MechanismKind::ParallelTent { .. }
+                        | MechanismKind::VFold { .. }
+                        | MechanismKind::AsymmetricVFold { .. }
+                )
+            });
+        let legend_text = if has_gable {
+            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  1L/1R: Grundkarte  |  FL/FR/RL/RR: Giebel an Wand"
+        } else if has_cross_model {
+            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  1L/1R..NL/NR: Quer-Ebenen  |  Seitenprofil L/R"
+        } else if has_multi_style {
+            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  Box-/Step-/Tent-/V-Fold  |  [auf #X] = Oberdeck"
+        } else {
+            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  1L/1R hinten .. NL/NR vorne"
+        };
         painter.text(
             legend_rect.left_center() + egui::vec2(8.0, 0.0),
             Align2::LEFT_CENTER,
-            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  1L/1R: Grundkarte  |  FL/FR/RL/RR: Giebel an Wand",
+            legend_text,
             FontId::proportional(10.5),
             text_col,
         );
@@ -2038,6 +2137,49 @@ fn poly_bbox(pts: &[Pos2]) -> Option<Rect> {
 impl eframe::App for PopCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        if !ctx.wants_keyboard_input() {
+            let (undo_key, redo_key, space_key, esc_key, del_key) = ctx.input(|i| {
+                let cmd = i.modifiers.command;
+                let shift = i.modifiers.shift;
+                (
+                    cmd && !shift && i.key_pressed(egui::Key::Z),
+                    cmd && (i.key_pressed(egui::Key::Y)
+                        || (shift && i.key_pressed(egui::Key::Z))),
+                    i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::Escape),
+                    i.key_pressed(egui::Key::Delete),
+                )
+            });
+            if undo_key {
+                self.perform_undo();
+            } else if redo_key {
+                self.perform_redo();
+            }
+            if space_key {
+                self.playing = !self.playing;
+            }
+            if esc_key {
+                if self.cutout_editor.enabled {
+                    self.cutout_editor.enabled = false;
+                    self.cutout_editor.drag_target = None;
+                    self.cutout_editor.drag_start_uv = None;
+                    self.cutout_editor.drag_cur_uv = None;
+                    self.status_msg = "Ausschnitt-Modus beendet.".to_string();
+                } else {
+                    self.selected = None;
+                }
+            }
+            if del_key
+                && let Some(id) = self.selected
+            {
+                self.engine.execute(Command::RemoveMechanism { id });
+                self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                self.textures_dirty = true;
+                self.dirty = true;
+                self.status_msg = format!("Mechanismus #{} entfernt.", id.0);
+            }
+        }
 
         if self.playing {
             let dt = f64::from(ctx.input(|i| i.predicted_dt)).clamp(0.0, 0.05);

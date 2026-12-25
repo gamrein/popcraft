@@ -225,6 +225,7 @@ where
     // Parse all referenced MTL files into material -> (map_Kd path, Kd color)
     let mut mtl_textures: HashMap<String, usize> = HashMap::new();
     let mut loaded_textures: Vec<TextureImage> = Vec::new();
+    let mut loaded_tex_names: Vec<String> = Vec::new();
 
     for mtl_name in &mtl_files {
         if let Some(mtl_bytes) = resolve_file(mtl_name)
@@ -238,13 +239,15 @@ where
                                kd: [u8; 3],
                                has_map: bool,
                                mtl_textures: &mut HashMap<String, usize>,
-                               loaded_textures: &mut Vec<TextureImage>| {
+                               loaded_textures: &mut Vec<TextureImage>,
+                               loaded_tex_names: &mut Vec<String>| {
                 if !has_map
                     && let Some(mname) = mat
                     && !mtl_textures.contains_key(mname)
                 {
                     let idx = loaded_textures.len();
                     loaded_textures.push(solid_texture(kd));
+                    loaded_tex_names.push(String::new());
                     mtl_textures.insert(mname.clone(), idx);
                 }
             };
@@ -257,7 +260,14 @@ where
                     .then(|| line[6..].trim())
                     .filter(|s| !s.is_empty())
                 {
-                    flush_solid(&cur_mat, cur_kd, cur_has_map, &mut mtl_textures, &mut loaded_textures);
+                    flush_solid(
+                        &cur_mat,
+                        cur_kd,
+                        cur_has_map,
+                        &mut mtl_textures,
+                        &mut loaded_textures,
+                        &mut loaded_tex_names,
+                    );
                     cur_mat = Some(name.to_ascii_lowercase());
                     cur_kd = [212, 198, 178];
                     cur_has_map = false;
@@ -283,6 +293,7 @@ where
                     {
                         let idx = loaded_textures.len();
                         loaded_textures.push(img);
+                        loaded_tex_names.push(tex_ref.to_string());
                         if let Some(ref mname) = cur_mat {
                             mtl_textures.insert(mname.clone(), idx);
                         }
@@ -290,14 +301,22 @@ where
                     }
                 }
             }
-            flush_solid(&cur_mat, cur_kd, cur_has_map, &mut mtl_textures, &mut loaded_textures);
+            flush_solid(
+                &cur_mat,
+                cur_kd,
+                cur_has_map,
+                &mut mtl_textures,
+                &mut loaded_textures,
+                &mut loaded_tex_names,
+            );
         }
     }
 
     if loaded_textures.is_empty() {
         loaded_textures.push(solid_texture([216, 204, 184]));
+        loaded_tex_names.push(String::new());
     }
-    let fallback_idx = pick_best_albedo_index(&loaded_textures, &vec![String::new(); loaded_textures.len()]);
+    let fallback_idx = pick_best_albedo_index(&loaded_textures, &loaded_tex_names);
 
     let tris: Vec<TexturedTri> = raw_tris
         .into_iter()
@@ -645,55 +664,105 @@ fn extract_mtl_tex_path(rest: &str) -> &str {
     if trimmed.is_empty() {
         return "";
     }
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    let mut i = 0usize;
-    while i < tokens.len() {
-        match tokens[i] {
+    let bytes = trimmed.as_bytes();
+    let mut cursor = 0usize;
+    let next_tok = |pos: &mut usize| -> Option<(usize, &'static str, &str)> {
+        while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+            *pos += 1;
+        }
+        if *pos >= bytes.len() {
+            return None;
+        }
+        let start = *pos;
+        while *pos < bytes.len() && !bytes[*pos].is_ascii_whitespace() {
+            *pos += 1;
+        }
+        Some((start, "", &trimmed[start..*pos]))
+    };
+
+    while let Some((start, _, tok)) = next_tok(&mut cursor) {
+        match tok {
             "-blendu" | "-blendv" | "-cc" | "-clamp" | "-imfchan" | "-texres" | "-bm" => {
-                i += 2;
+                let _ = next_tok(&mut cursor);
             }
-            "-mm" => i += 3,
+            "-mm" => {
+                let _ = next_tok(&mut cursor);
+                let _ = next_tok(&mut cursor);
+            }
             "-o" | "-s" | "-t" => {
-                i += 1;
-                let mut skipped = 0usize;
-                while i < tokens.len() && skipped < 3 && tokens[i].parse::<f64>().is_ok() {
-                    i += 1;
-                    skipped += 1;
+                for _ in 0..3 {
+                    let saved = cursor;
+                    if let Some((_, _, ntok)) = next_tok(&mut cursor) {
+                        if ntok.parse::<f64>().is_err() {
+                            cursor = saved;
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
                 }
             }
             _ => {
-                let first = tokens[i];
-                if let Some(pos) = trimmed.find(first) {
-                    let tail = trimmed[pos..].trim();
-                    if let Some(inner) = tail.strip_prefix('"')
-                        && let Some(end_q) = inner.find('"')
-                    {
-                        return inner[..end_q].trim();
-                    }
-                    return tail;
+                let tail = trimmed[start..].trim();
+                if let Some(inner) = tail.strip_prefix('"')
+                    && let Some(end_q) = inner.find('"')
+                {
+                    return inner[..end_q].trim();
                 }
-                return first;
+                return tail;
             }
         }
     }
-    tokens.last().copied().unwrap_or("").trim_matches('"')
+    ""
 }
 
 fn is_data_map_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [
-        "normal", "norm", "_nrm", "-nrm", "bump", "rough", "metal", "_orm", "-orm", "_mr", "ao",
-        "ambient", "occlusion", "height", "displace", "specular", "spec", "gloss", "emissive",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            matches!(
+                tok,
+                "normal"
+                    | "normals"
+                    | "norm"
+                    | "nrm"
+                    | "bump"
+                    | "rough"
+                    | "roughness"
+                    | "metal"
+                    | "metallic"
+                    | "metalness"
+                    | "orm"
+                    | "mr"
+                    | "ao"
+                    | "ambient"
+                    | "occlusion"
+                    | "height"
+                    | "displace"
+                    | "displacement"
+                    | "specular"
+                    | "spec"
+                    | "gloss"
+                    | "glossiness"
+                    | "emissive"
+            )
+        })
 }
 
 fn is_albedo_map_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    ["albedo", "basecolor", "base_color", "diffuse", "color", "_col", "kd"]
-        .iter()
-        .any(|kw| lower.contains(kw))
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            matches!(
+                tok,
+                "albedo" | "basecolor" | "diffuse" | "color" | "col" | "kd"
+            )
+        })
+        || lower.contains("base_color")
 }
 
 fn is_solid_like(img: &TextureImage) -> bool {
@@ -722,7 +791,8 @@ fn is_solid_like(img: &TextureImage) -> bool {
     diffs == 0
 }
 
-/// Detects tangent-space normal maps whose opaque pixels cluster around neutral blue `(128,128,255)`.
+/// Detects tangent-space normal maps whose opaque pixels cluster tightly around neutral `(128,128,255)`
+/// without falsely rejecting blue albedos such as sky, water, or slate roofs.
 fn is_likely_normal_map(img: &TextureImage) -> bool {
     if img.width == 0 || img.height == 0 {
         return false;
@@ -730,7 +800,7 @@ fn is_likely_normal_map(img: &TextureImage) -> bool {
     let step_x = (img.width / 16).max(1);
     let step_y = (img.height / 16).max(1);
     let mut total = 0u64;
-    let mut blue_dominant = 0u64;
+    let mut neutral_normal = 0u64;
     let mut sum_r = 0u64;
     let mut sum_g = 0u64;
     let mut sum_b = 0u64;
@@ -745,11 +815,13 @@ fn is_likely_normal_map(img: &TextureImage) -> bool {
                 sum_r += u64::from(p[0]);
                 sum_g += u64::from(p[1]);
                 sum_b += u64::from(p[2]);
-                if p[2] >= 170
-                    && p[2] > p[0].saturating_add(18)
-                    && p[2] > p[1].saturating_add(18)
+                if p[2] >= 180
+                    && p[2] > p[0].saturating_add(24)
+                    && p[2] > p[1].saturating_add(24)
+                    && p[0].abs_diff(128) <= 64
+                    && p[1].abs_diff(128) <= 64
                 {
-                    blue_dominant += 1;
+                    neutral_normal += 1;
                 }
             }
             x += step_x;
@@ -762,8 +834,8 @@ fn is_likely_normal_map(img: &TextureImage) -> bool {
     let avg_r = sum_r as f64 / total as f64;
     let avg_g = sum_g as f64 / total as f64;
     let avg_b = sum_b as f64 / total as f64;
-    let frac = blue_dominant as f64 / total as f64;
-    frac >= 0.55 && avg_b >= 185.0 && (avg_r - 128.0).abs() <= 45.0 && (avg_g - 128.0).abs() <= 45.0
+    let frac = neutral_normal as f64 / total as f64;
+    frac >= 0.70 && avg_b >= 200.0 && (avg_r - 128.0).abs() <= 30.0 && (avg_g - 128.0).abs() <= 30.0
 }
 
 fn pick_best_albedo_index(images: &[TextureImage], names: &[String]) -> usize {
@@ -1028,5 +1100,21 @@ mod tests {
             "my house color.png"
         );
         assert_eq!(extract_mtl_tex_path("plain_tex.png"), "plain_tex.png");
+        assert_eq!(extract_mtl_tex_path("-o 0.5 0.5 0.5 0.5.png"), "0.5.png");
+    }
+
+    #[test]
+    fn data_map_name_uses_word_boundaries_and_keeps_blue_albedo() {
+        assert!(!is_data_map_name("cacao_roof.png"));
+        assert!(!is_data_map_name("aspect_wall.png"));
+        assert!(!is_data_map_name("enorm_castle.png"));
+        assert!(is_data_map_name("castle_normal.png"));
+        assert!(is_data_map_name("roof_ao.png"));
+        assert!(is_data_map_name("stone-roughness.png"));
+
+        // Slate-blue / sky albedo (R and G well below 128) must NOT be rejected as a normal map
+        let slate = [65u8, 92, 185, 255].repeat(8 * 8);
+        let slate_img = TextureImage::new(8, 8, slate).expect("slate");
+        assert!(!is_likely_normal_map(&slate_img));
     }
 }

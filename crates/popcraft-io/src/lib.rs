@@ -10,7 +10,8 @@ pub mod project;
 pub mod texture;
 
 pub use auto_popup::{
-    AutoPopupMode, AutoPopupOptions, AutoPopupResult, BaseCardStyle, generate_popup_from_model,
+    AutoPopupMode, AutoPopupOptions, AutoPopupResult, BaseCardStyle, detect_is_z_up,
+    generate_popup_from_model,
 };
 pub use contour::extract_alpha_contour;
 pub use error::IoError;
@@ -257,9 +258,9 @@ pub fn write_svg(doc: &Document, path: &Path) -> std::io::Result<()> {
 /// - Page 1: Base card spread with spine fold & color-coded glue-target areas
 /// - Page 2: All cut pieces shelf-packed with cut/mountain/valley lines & tab IDs
 pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
-    // A4 landscape (297 x 210 mm) or fit to spread if larger
-    let sheet_width_mm = (doc.card.spread_width_mm() + 24.0).max(297.0);
-    let sheet_height_mm = (doc.card.page_height_mm + 24.0).max(210.0);
+    // A4 landscape (297 x 210 mm) with >= 10 mm printable margin, or expand if custom card is larger
+    let sheet_width_mm = (doc.card.spread_width_mm() + 20.0).max(297.0);
+    let sheet_height_mm = (doc.card.page_height_mm + 20.0).max(210.0);
     let sheet_width_pt = sheet_width_mm * MM_TO_PT;
     let sheet_height_pt = sheet_height_mm * MM_TO_PT;
 
@@ -314,7 +315,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             oy * MM_TO_PT
         );
     }
-    let _ = writeln!(p1, "0.1 0.1 0.1 RG 0.8 w [] 0 d");
+    let _ = writeln!(p1, "0.1 0.1 0.1 RG 0.9 w [] 0 d");
     let _ = writeln!(
         p1,
         "{:.2} {:.2} {:.2} {:.2} re S",
@@ -324,7 +325,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         spread_h * MM_TO_PT
     );
     // Spine valley fold
-    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.85 w [6 3 2 3] 0 d");
+    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.8 w [6 3 2 3] 0 d");
     let _ = writeln!(
         p1,
         "{:.2} {:.2} m {:.2} {:.2} l S",
@@ -333,13 +334,14 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         spine_x * MM_TO_PT,
         (oy + spread_h) * MM_TO_PT
     );
-    // Glue targets (root mechanisms only; nested children print on their parent deck)
+    // Glue targets (root mechanisms only; color-coded border with soft ivory interior)
     for m in &doc.mechanisms {
         if m.parent.is_some() {
             continue;
         }
         for gt in m.glue_targets_on_spread(tab_w) {
-            let _ = writeln!(p1, "0.97 0.95 0.90 rg 0.45 0.32 0.12 RG 0.7 w [3 2] 0 d");
+            let (gr, gg, gb) = gt.color.to_pdf_rgb();
+            let _ = writeln!(p1, "0.98 0.96 0.92 rg {gr:.3} {gg:.3} {gb:.3} RG 0.75 w [3 2] 0 d");
             for (i, pt) in gt.quad.iter().enumerate() {
                 let px = (spine_x + pt.x) * MM_TO_PT;
                 let py = (oy + pt.y) * MM_TO_PT;
@@ -361,29 +363,29 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             );
         }
     }
-    // Title & 50 mm scale bar
+    // Orientation hints, title & 50 mm scale bar with 10 mm ticks
     let _ = writeln!(
         p1,
-        "0.1 0.1 0.1 rg BT /F1 9 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 1: Grundkarte]) Tj ET",
-        12.0 * MM_TO_PT,
+        "0.35 0.38 0.42 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        (spine_x + 3.0) * MM_TO_PT,
+        (oy + spread_h - 4.0) * MM_TO_PT,
+        pdf_escape("HINTEN / OBEN")
+    );
+    let _ = writeln!(
+        p1,
+        "0.35 0.38 0.42 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        (spine_x + 3.0) * MM_TO_PT,
+        (oy + 2.5) * MM_TO_PT,
+        pdf_escape("VORNE / UNTEN - Mittelfalz (Tal)")
+    );
+    let _ = writeln!(
+        p1,
+        "0.1 0.1 0.1 rg BT /F1 8.6 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 1: Grundkarte | Druck: 100%, A4 quer]) Tj ET",
+        13.5 * MM_TO_PT,
         (sheet_height_mm - 7.0) * MM_TO_PT,
         pdf_escape(&doc.title)
     );
-    let _ = writeln!(p1, "0.1 0.1 0.1 RG 1.0 w [] 0 d");
-    let _ = writeln!(
-        p1,
-        "{:.2} {:.2} m {:.2} {:.2} l S",
-        12.0 * MM_TO_PT,
-        6.0 * MM_TO_PT,
-        62.0 * MM_TO_PT,
-        6.0 * MM_TO_PT
-    );
-    let _ = writeln!(
-        p1,
-        "BT /F1 7 Tf {:.2} {:.2} Td (50 mm Kontrollmass) Tj ET",
-        64.0 * MM_TO_PT,
-        4.5 * MM_TO_PT
-    );
+    draw_scale_bar(&mut p1, 13.5, 5.2);
 
     // Page 2 content stream: cut pieces (with embedded textures & tinted glue tabs)
     let packed = pack_pieces(doc, sheet_width_mm, 14.0, 10.0);
@@ -391,16 +393,24 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         .iter()
         .map(|p| p.y + p.piece.height)
         .fold(0.0_f64, f64::max);
-    let p2_height_mm = (max_parts_bottom + 26.0).max(sheet_height_mm);
+    let p2_height_mm = (max_parts_bottom + 30.0).max(sheet_height_mm);
     let p2_height_pt = p2_height_mm * MM_TO_PT;
 
     let mut p2 = String::new();
+    let p2_overflow_note = if p2_height_mm > sheet_height_mm + 0.5 {
+        format!(" | Ueberhoehe {p2_height_mm:.0} mm > A4: A3/Poster oder Teile aufteilen")
+    } else {
+        " | Druck: 100%, A4 quer".to_string()
+    };
     let _ = writeln!(
         p2,
-        "0.1 0.1 0.1 rg BT /F1 9 Tf {:.2} {:.2} Td (PopCraft - {} [Seite 2: Mechanismen]) Tj ET",
+        "0.1 0.1 0.1 rg BT /F1 8.6 Tf {:.2} {:.2} Td ({}) Tj ET",
         12.0 * MM_TO_PT,
         (p2_height_mm - 7.0) * MM_TO_PT,
-        pdf_escape(&doc.title)
+        pdf_escape(&format!(
+            "PopCraft - {} [Seite 2: Mechanismen{p2_overflow_note}]",
+            doc.title
+        ))
     );
     for pp in &packed {
         let px_off = pp.x;
@@ -483,13 +493,13 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         for seg in &pp.piece.segments {
             match seg.kind {
                 LineKind::Cut => {
-                    let _ = writeln!(p2, "0.08 0.08 0.08 RG 0.85 w [] 0 d");
+                    let _ = writeln!(p2, "0.08 0.08 0.08 RG 1.0 w [] 0 d");
                 }
                 LineKind::Mountain => {
-                    let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.85 w [6 3] 0 d");
+                    let _ = writeln!(p2, "0.86 0.15 0.15 RG 0.7 w [6 3] 0 d");
                 }
                 LineKind::Valley => {
-                    let _ = writeln!(p2, "0.15 0.38 0.92 RG 0.85 w [6 2.5 1.5 2.5] 0 d");
+                    let _ = writeln!(p2, "0.15 0.38 0.92 RG 0.7 w [6 2.5 1.5 2.5] 0 d");
                 }
                 LineKind::GlueArea => continue,
             }
@@ -574,21 +584,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R hinten .. NL/NR vorne (passend zu Seite 1)"
     };
     draw_registration_marks(&mut p2, sheet_width_mm, p2_height_mm);
-    let _ = writeln!(p2, "0.1 0.1 0.1 RG 1.0 w [] 0 d");
-    let _ = writeln!(
-        p2,
-        "{:.2} {:.2} m {:.2} {:.2} l S",
-        12.0 * MM_TO_PT,
-        9.5 * MM_TO_PT,
-        62.0 * MM_TO_PT,
-        9.5 * MM_TO_PT
-    );
-    let _ = writeln!(
-        p2,
-        "0.1 0.1 0.1 rg BT /F1 6.8 Tf {:.2} {:.2} Td (50 mm Kontrollmass) Tj ET",
-        64.0 * MM_TO_PT,
-        8.2 * MM_TO_PT
-    );
+    draw_scale_bar(&mut p2, 12.0, 9.5);
     let _ = writeln!(
         p2,
         "0.15 0.15 0.15 rg BT /F1 7.2 Tf {:.2} {:.2} Td ({}) Tj ET",
@@ -869,6 +865,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             )
         });
 
+    let has_cutouts = !doc.cutouts.is_empty();
     let steps: Vec<(&str, String, String)> = if has_gable {
         vec![
             (
@@ -881,11 +878,19 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 "Vor dem Ausschneiden alle roten (Bergfalz) und blauen (Talfalz) Linien mit Lineal und".to_string(),
                 "Falzbein (oder leerem Kugelschreiber) leicht anrillen - so knickt der Karton sauber.".to_string(),
             ),
-            (
-                "3. Konturen, Fenster & Klapptür schneiden",
-                "Alle schwarzen Linien ausschneiden (Dach + Kamin entlang der Kontur). Fenster-Innenflächen".to_string(),
-                "mit Bastelmesser austrennen; bei der Haustür die linke rote Falzlinie NICHT durchschneiden.".to_string(),
-            ),
+            if has_cutouts {
+                (
+                    "3. Konturen, Fenster & Klapptür schneiden",
+                    "Alle schwarzen Linien ausschneiden (Dach entlang der Kontur). Fenster-Innenflächen".to_string(),
+                    "mit Bastelmesser austrennen; bei Klapptüren die rote Falzlinie NICHT durchschneiden.".to_string(),
+                )
+            } else {
+                (
+                    "3. Konturen ausschneiden",
+                    "Alle schwarzen Aussenlinien sauber ausschneiden (Dach entlang der Kontur).".to_string(),
+                    "Dabei die roten Bergfalz- und blauen Talfalz-Linien nicht einschneiden.".to_string(),
+                )
+            },
             (
                 "4. Hauskörper & Dach vorfalten",
                 "Streifen [1L | WAND L | DACH L | DACH R | WAND R | 1R]: 1L/1R als Talfalz nach aussen,".to_string(),
@@ -917,7 +922,11 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             (
                 "3. Quer-Ebenen & Seitenprofile schneiden",
                 format!("Alle {slice_count} Quer-Ebenen und beide Seitenprofile (Links/Rechts) entlang der schwarzen Kontur"),
-                "ausschneiden. Optionale Fenster-/Klapptür-Ausschnitte vorsichtig mit Bastelmesser öffnen.".to_string(),
+                if has_cutouts {
+                    "ausschneiden. Fenster-/Klapptür-Ausschnitte vorsichtig mit Bastelmesser öffnen.".to_string()
+                } else {
+                    "sauber ausschneiden (rote und blaue Falzlinien nicht durchschneiden).".to_string()
+                },
             ),
             (
                 "4. Quer-Ebenen (#1..#N) aufkleben",
@@ -950,7 +959,11 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             (
                 "3. Volumen-Teile ausschneiden",
                 format!("Alle {} zerlegten Bauteile entlang der schwarzen Aussenkontur ausschneiden.", doc.mechanisms.len()),
-                "Optionale Fenster-/Klapptür-Ausschnitte öffnen (rote Scharnierlinie nicht durchschneiden).".to_string(),
+                if has_cutouts {
+                    "Fenster-/Klapptür-Ausschnitte öffnen (rote Scharnierlinie nicht durchschneiden).".to_string()
+                } else {
+                    "Rote Bergfalz- und blaue Talfalz-Linien dabei nicht durchschneiden.".to_string()
+                },
             ),
             (
                 "4. Haupt-Mechanismen auf Grundkarte",
@@ -983,7 +996,11 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             (
                 "3. Tiefen-Ebenen ausschneiden",
                 format!("Jede Ebene (#1 hinten bis #{slice_count} vorne) sauber entlang der schwarzen Kontur ausschneiden."),
-                "Optionale Fenster-/Klapptür-Ausschnitte mit Bastelmesser austrennen (rote Linie = nicht schneiden).".to_string(),
+                if has_cutouts {
+                    "Fenster-/Klapptür-Ausschnitte mit Bastelmesser austrennen (rote Linie = nicht schneiden).".to_string()
+                } else {
+                    "Blaue Talfalz-Linien dabei nur rillen und nicht durchschneiden.".to_string()
+                },
             ),
             (
                 "4. Akkordeon-Vorfaltung",
@@ -1500,7 +1517,15 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
         doc.card.glue_tab_width_mm
     );
     item_y -= 4.6;
-    for m in doc.mechanisms.iter().take(7) {
+    let max_rows = 14usize;
+    let shown_count = doc.mechanisms.len().min(max_rows);
+    let row_step = if shown_count > 7 {
+        ((ph - 22.0) / (shown_count as f64)).clamp(2.8, 4.1)
+    } else {
+        4.1
+    };
+    let row_font = if shown_count > 10 { 6.6 } else { 7.4 };
+    for m in doc.mechanisms.iter().take(max_rows) {
         let parent_tag = m
             .parent
             .map_or_else(String::new, |p| format!(" [auf #{}]", p.0));
@@ -1540,16 +1565,32 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 roof_height,
                 ..
             } => format!(" ({width:.0}x{:.0} mm)", wall_height + roof_height),
-            MechanismKind::AsymmetricVFold { .. } => parent_tag,
+            MechanismKind::AsymmetricVFold {
+                y_origin,
+                alpha_l_deg,
+                alpha_r_deg,
+                length,
+                ..
+            } => format!(" (L={length:.0} mm, a={alpha_l_deg:.0}/{alpha_r_deg:.0}, Y={y_origin:.0}){parent_tag}"),
         };
         let _ = writeln!(
             s,
-            "0.2 0.2 0.2 rg BT /F1 7.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+            "0.2 0.2 0.2 rg BT /F1 {row_font:.1} Tf {:.2} {:.2} Td ({}) Tj ET",
             (rx + 4.0) * MM_TO_PT,
             item_y * MM_TO_PT,
             pdf_escape(&format!("- #{}: {}{dims}", m.id.0, m.name))
         );
-        item_y -= 4.1;
+        item_y -= row_step;
+    }
+    if doc.mechanisms.len() > max_rows {
+        let extra = doc.mechanisms.len() - max_rows;
+        let _ = writeln!(
+            s,
+            "0.35 0.35 0.38 rg BT /F1 6.6 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (rx + 4.0) * MM_TO_PT,
+            item_y * MM_TO_PT,
+            pdf_escape(&format!("... (+{extra} weitere Teile auf Seite 2)"))
+        );
     }
     let _ = writeln!(
         s,
@@ -1559,6 +1600,29 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
     );
 
     s
+}
+
+fn draw_scale_bar(s: &mut String, x_mm: f64, y_mm: f64) {
+    let y_pt = y_mm * MM_TO_PT;
+    let _ = writeln!(s, "0.1 0.1 0.1 RG 1.0 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {y_pt:.2} m {:.2} {y_pt:.2} l S",
+        x_mm * MM_TO_PT,
+        (x_mm + 50.0) * MM_TO_PT
+    );
+    let _ = writeln!(s, "0.1 0.1 0.1 RG 0.6 w [] 0 d");
+    for tick in 0..=5 {
+        let tx = (x_mm + f64::from(tick) * 10.0) * MM_TO_PT;
+        let th = if tick == 0 || tick == 5 { 2.4 } else { 1.4 };
+        let _ = writeln!(s, "{tx:.2} {:.2} m {tx:.2} {:.2} l S", y_pt, y_pt + th * MM_TO_PT);
+    }
+    let _ = writeln!(
+        s,
+        "0.1 0.1 0.1 rg BT /F1 6.8 Tf {:.2} {:.2} Td (50 mm Kontrollmass [10 mm Teilung]) Tj ET",
+        (x_mm + 52.0) * MM_TO_PT,
+        (y_mm - 1.0) * MM_TO_PT
+    );
 }
 
 fn build_multi_page_pdf(
@@ -1669,6 +1733,8 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn pdf_image_matrix(
@@ -1686,13 +1752,23 @@ fn pdf_image_matrix(
     }
 }
 
-fn pdf_escape(s: &str) -> String {
+pub(crate) fn pdf_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
+            '–' | '—' => out.push('-'),
+            '…' => out.push_str("..."),
+            '×' => out.push('x'),
+            '→' => out.push_str("->"),
+            '←' => out.push_str("<-"),
+            '↔' => out.push_str("<->"),
+            '•' => out.push('*'),
+            '„' | '“' | '”' => out.push('"'),
+            '≥' => out.push_str(">="),
+            '≤' => out.push_str("<="),
             c if c.is_ascii() => out.push(c),
             c if (c as u32) <= 0xFF => {
                 let _ = write!(out, "\\{:03o}", c as u32);

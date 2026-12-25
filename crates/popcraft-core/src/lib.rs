@@ -53,9 +53,9 @@ pub struct CardSpec {
 impl Default for CardSpec {
     fn default() -> Self {
         Self {
-            // Classic A5 folded card (A4 unfolded spread: 297 x 210 mm)
-            page_width_mm: 148.5,
-            page_height_mm: 210.0,
+            // A4-landscape printable card (270 x 190 mm spread, >= 10 mm margin on all sides at 100%)
+            page_width_mm: 135.0,
+            page_height_mm: 190.0,
             paper_thickness_mm: 0.25,
             glue_tab_width_mm: 8.0,
         }
@@ -3343,9 +3343,9 @@ mod tests {
     #[test]
     fn gable_house_preserves_roof_slope_and_folds_flat() {
         let mut doc = Document::new("GableTest", CardSpec::default());
-        let width = 76.0_f64;
-        let wall_height = 44.0_f64;
-        let roof_height = 38.0_f64;
+        let width = 70.0_f64;
+        let wall_height = 42.0_f64;
+        let roof_height = 34.0_f64;
         let eaves_overhang = 5.0_f64;
         doc.add_mechanism(
             "Haus",

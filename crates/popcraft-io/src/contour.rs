@@ -90,22 +90,24 @@ pub fn extract_alpha_contour(
         return Vec::new();
     }
 
-    // Stitch directed segments into closed loops using a sorted adjacency table.
-    let mut next_map: std::collections::HashMap<(i32, i32), Vec<(i32, i32)>> =
-        std::collections::HashMap::with_capacity(segs.len());
+    // Stitch directed segments into closed loops deterministically using a sorted BTreeMap.
+    let segs_len = segs.len();
+    let mut next_map: std::collections::BTreeMap<(i32, i32), Vec<(i32, i32)>> =
+        std::collections::BTreeMap::new();
     for (a, b) in segs {
         next_map.entry(a).or_default().push(b);
     }
 
     let mut loops: Vec<Vec<(f64, f64)>> = Vec::new();
     let keys: Vec<(i32, i32)> = next_map.keys().copied().collect();
+    let max_steps = segs_len.saturating_add(1);
     for start in keys {
         while let Some(first_next) = next_map.get_mut(&start).and_then(Vec::pop) {
             let mut ring = Vec::new();
             ring.push(to_pixel_coords(start));
             let mut cur = first_next;
             let mut guard = 0usize;
-            while cur != start && guard < 200_000 {
+            while cur != start && guard < max_steps {
                 guard += 1;
                 ring.push(to_pixel_coords(cur));
                 if let Some(nxt) = next_map.get_mut(&cur).and_then(Vec::pop) {
@@ -174,29 +176,48 @@ fn polygon_area_abs(pts: &[(f64, f64)]) -> f64 {
     sum.abs() * 0.5
 }
 
-/// Closed-loop Douglas-Peucker simplification: splits at the two farthest vertices and simplifies both halves.
+/// Closed-loop Douglas-Peucker simplification: splits at 2-pass approximate diameter endpoints
+/// starting from the leftmost vertex so simplification is deterministic and ring-rotation invariant.
 fn simplify_closed_dp(pts: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
     let n = pts.len();
     if n <= 4 {
         return pts.to_vec();
     }
 
-    // Find vertex farthest from pts[0] to split the closed ring cleanly into two open chains.
-    let p0 = pts[0];
-    let mut split_idx = n / 2;
-    let mut best_d2 = -1.0_f64;
+    let farthest_from = |origin: (f64, f64)| -> usize {
+        let mut best_idx = 0usize;
+        let mut best_d2 = -1.0_f64;
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let d2 = (x - origin.0).powi(2) + (y - origin.1).powi(2);
+            if d2 > best_d2 {
+                best_d2 = d2;
+                best_idx = i;
+            }
+        }
+        best_idx
+    };
+
+    // Pass 0: pick extreme-X (tie-break Y) vertex as canonical seed
+    let mut seed_idx = 0usize;
     for (i, &(x, y)) in pts.iter().enumerate().skip(1) {
-        let d2 = (x - p0.0).powi(2) + (y - p0.1).powi(2);
-        if d2 > best_d2 {
-            best_d2 = d2;
-            split_idx = i;
+        let (sx, sy) = pts[seed_idx];
+        if x < sx || ((x - sx).abs() < 1e-12 && y < sy) {
+            seed_idx = i;
         }
     }
+    // Pass 1 & 2: approximate diameter pair (a, b)
+    let a = farthest_from(pts[seed_idx]);
+    let b = farthest_from(pts[a]);
+    let (idx_a, idx_b) = match a.cmp(&b) {
+        std::cmp::Ordering::Less => (a, b),
+        std::cmp::Ordering::Greater => (b, a),
+        std::cmp::Ordering::Equal => (0, n / 2),
+    };
 
-    let chain_a = dp_open(&pts[..=split_idx], eps);
-    let mut second_slice = Vec::with_capacity(n - split_idx + 1);
-    second_slice.extend_from_slice(&pts[split_idx..]);
-    second_slice.push(pts[0]);
+    let chain_a = dp_open(&pts[idx_a..=idx_b], eps);
+    let mut second_slice = Vec::with_capacity((n - idx_b) + idx_a + 1);
+    second_slice.extend_from_slice(&pts[idx_b..]);
+    second_slice.extend_from_slice(&pts[..=idx_a]);
     let chain_b = dp_open(&second_slice, eps);
 
     let mut out = Vec::with_capacity(chain_a.len() + chain_b.len());

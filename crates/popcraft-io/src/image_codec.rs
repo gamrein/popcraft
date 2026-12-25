@@ -23,6 +23,15 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<TextureImage, IoError> {
         decode_bmp(bytes)
     } else if bytes.starts_with(b"P6") {
         decode_ppm(bytes)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+    {
+        Err(IoError::Parse {
+            format: "IMAGE",
+            line: None,
+            message: "JPEG/WebP wird offline nicht unterstützt – bitte Textur in PNG konvertieren"
+                .to_string(),
+        })
     } else {
         Err(IoError::Parse {
             format: "IMAGE",
@@ -765,6 +774,12 @@ fn decode_ppm(bytes: &[u8]) -> Result<TextureImage, IoError> {
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// Convenience helper that encodes an RGBA8 `TextureImage` as PNG and Base64.
+#[must_use]
+pub fn encode_png_base64(image: &TextureImage) -> String {
+    base64_encode(&encode_png(image))
+}
+
 /// Encodes arbitrary bytes into standard Base64 without line wraps.
 #[must_use]
 pub fn base64_encode(data: &[u8]) -> String {
@@ -859,5 +874,20 @@ mod tests {
         let encoded = base64_encode(sample);
         let decoded = base64_decode(&encoded).expect("decode base64");
         assert_eq!(decoded, sample);
+    }
+
+    #[test]
+    fn jpeg_and_webp_return_clear_german_error() {
+        let jpeg_err = decode_image_bytes(&[0xFF, 0xD8, 0xFF, 0xE0]).expect_err("jpeg rejected");
+        assert!(
+            jpeg_err.to_string().contains("PNG konvertieren"),
+            "unexpected jpeg error: {jpeg_err}"
+        );
+        let webp_err =
+            decode_image_bytes(b"RIFF\x20\x00\x00\x00WEBP").expect_err("webp rejected");
+        assert!(
+            webp_err.to_string().contains("PNG konvertieren"),
+            "unexpected webp error: {webp_err}"
+        );
     }
 }

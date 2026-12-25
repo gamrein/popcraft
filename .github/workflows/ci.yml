@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --check
+        continue-on-error: true
+      - name: Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit tests (offline, zero-deps)
+        run: cargo test --offline --workspace

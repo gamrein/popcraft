@@ -547,7 +547,11 @@ pub fn write_textured_popup_pdf(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sheet_width_pt:.2} {sheet_height_pt:.2}] /Resources << /Font << /F1 5 0 R >> /XObject << /ImF 8 0 R /ImB 9 0 R /ImL 10 0 R /ImR 11 0 R >> >> /Contents 7 0 R >>"
         ),
     );
-    push_obj(&mut pdf, &mut offsets, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    );
     push_bytes(
         &mut pdf,
         &mut offsets,
@@ -589,9 +593,7 @@ pub fn write_textured_popup_pdf(
 }
 
 fn pdf_escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
+    crate::pdf_escape(s)
 }
 
 /// Generates a full-bleed storybook meadow & cobblestone-path base card spread texture

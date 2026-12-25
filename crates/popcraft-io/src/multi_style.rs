@@ -6,14 +6,13 @@
 //! sub-volume orthographic textures + alpha contours, and produces a guaranteed flat-folding
 //! 180° PopCraft [`Document`].
 
-use popcraft_core::{Document, MechanismKind, Rgb, SilhouetteKind};
+use popcraft_core::{Document, MechanismKind, Rgb};
 use popcraft_math::Vec3;
 
 use crate::auto_popup::{AutoPopupMode, AutoPopupOptions, AutoPopupResult, apply_base_card_style};
 use crate::contour::extract_alpha_contour;
-use crate::image_codec::{base64_encode, encode_png};
+use crate::image_codec::encode_png_base64 as encode_b64;
 use crate::popup_baker::{OrthoView, TexturedModel, render_ortho_view};
-use crate::texture::TextureImage;
 
 /// High-level mechanism archetype assigned to a volumetric primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +47,7 @@ struct VolumetricPrimitive {
     style: PrimitiveStyle,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct DepthBin {
     has_data: bool,
     z0: f64,
@@ -57,11 +56,9 @@ struct DepthBin {
     x_max: f64,
     y_min: f64,
     y_max: f64,
+    area: f64,
     top_taper: f64,
-}
-
-fn encode_b64(img: &TextureImage) -> String {
-    base64_encode(&encode_png(img))
+    pts: Vec<Vec3>,
 }
 
 fn clip_model_volume(
@@ -128,8 +125,69 @@ fn compute_taper_ratio(points: &[Vec3], y_min: f64, y_max: f64) -> f64 {
     }
 }
 
+fn clip_poly_halfspace_z(poly: &[Vec3], z_plane: f64, keep_ge: bool) -> Vec<Vec3> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let inside = |p: Vec3| {
+        if keep_ge {
+            p.z >= z_plane
+        } else {
+            p.z <= z_plane
+        }
+    };
+    let mut prev = poly[poly.len() - 1];
+    let mut prev_in = inside(prev);
+    for &cur in poly {
+        let cur_in = inside(cur);
+        if cur_in != prev_in {
+            let dz = cur.z - prev.z;
+            let t = if dz.abs() > 1e-12 {
+                ((z_plane - prev.z) / dz).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            out.push(Vec3::new(
+                prev.x + t * (cur.x - prev.x),
+                prev.y + t * (cur.y - prev.y),
+                z_plane,
+            ));
+        }
+        if cur_in {
+            out.push(cur);
+        }
+        prev = cur;
+        prev_in = cur_in;
+    }
+    out
+}
+
+fn clip_tri_to_z_slab(verts: [Vec3; 3], z0: f64, z1: f64) -> Vec<Vec3> {
+    let p = clip_poly_halfspace_z(&verts, z0, true);
+    clip_poly_halfspace_z(&p, z1, false)
+}
+
+fn poly_area_3d(poly: &[Vec3]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let p0 = poly[0];
+    let mut area2 = 0.0;
+    for i in 1..(poly.len() - 1) {
+        area2 += (poly[i] - p0).cross(poly[i + 1] - p0).len();
+    }
+    area2 * 0.5
+}
+
 /// Checks if a primitive has a rectangular lower wall supporting a triangular/pitched roof above.
-fn detect_roof_split_y(model: &TexturedModel, z0: f64, z1: f64, y_min: f64, y_max: f64) -> Option<f64> {
+fn detect_roof_split_y(
+    model: &TexturedModel,
+    z0: f64,
+    z1: f64,
+    y_min: f64,
+    y_max: f64,
+) -> Option<f64> {
     let span_y = y_max - y_min;
     if span_y < 1e-4 {
         return None;
@@ -141,10 +199,13 @@ fn detect_roof_split_y(model: &TexturedModel, z0: f64, z1: f64, y_min: f64, y_ma
     let mut mid_band = [(f64::INFINITY, f64::NEG_INFINITY); 10];
 
     for tri in &model.tris {
-        for &v in &tri.verts {
-            if v.z < z0 - 1e-5 || v.z > z1 + 1e-5 {
-                continue;
-            }
+        let tz_min = tri.verts[0].z.min(tri.verts[1].z).min(tri.verts[2].z);
+        let tz_max = tri.verts[0].z.max(tri.verts[1].z).max(tri.verts[2].z);
+        if tz_max < z0 - 1e-5 || tz_min > z1 + 1e-5 {
+            continue;
+        }
+        let clipped = clip_tri_to_z_slab(tri.verts, z0, z1);
+        for v in clipped {
             let fy = ((v.y - y_min) / span_y).clamp(0.0, 0.9999);
             if fy <= 0.48 {
                 lower_min = lower_min.min(v.x);
@@ -164,16 +225,17 @@ fn detect_roof_split_y(model: &TexturedModel, z0: f64, z1: f64, y_min: f64, y_ma
     if lower_w < 1e-5 || upper_w / lower_w > 0.65 {
         return None;
     }
-    for (b, &(mn, mx)) in mid_band.iter().enumerate().skip(3).take(5) {
+    for (b, &(mn, mx)) in mid_band.iter().enumerate().skip(5).take(4) {
         if mx > mn && (mx - mn) < lower_w * 0.82 {
-            let split_frac = (b as f64 / 10.0).clamp(0.38, 0.68);
+            let split_frac = (b as f64 / 10.0).clamp(0.45, 0.72);
             return Some(y_min + split_frac * span_y);
         }
     }
     None
 }
 
-/// Fits 1..=4 volumetric primitives along the spine (`Z`) using greedy error-bounded merging.
+/// Fits 1..=4 volumetric primitives along the spine (`Z`) using exact Z-slab clipping
+/// and greedy error-bounded merging.
 fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> {
     let sz = model.size();
     let span_z = sz.z.max(1e-6);
@@ -187,10 +249,11 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
             x_max: f64::NEG_INFINITY,
             y_min: f64::INFINITY,
             y_max: f64::NEG_INFINITY,
+            area: 0.0,
             top_taper: 1.0,
+            pts: Vec::new(),
         })
         .collect();
-    let mut bin_pts: Vec<Vec<Vec3>> = vec![Vec::new(); bin_count];
 
     for tri in &model.tris {
         let tz_min = tri.verts[0].z.min(tri.verts[1].z).min(tri.verts[2].z);
@@ -201,24 +264,29 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         let b1 = (((tz_max - model.min.z) / span_z) * (bin_count as f64))
             .floor()
             .clamp(0.0, (bin_count - 1) as f64) as usize;
-        for b in b0..=b1 {
-            for &v in &tri.verts {
-                bins[b].has_data = true;
-                bins[b].x_min = bins[b].x_min.min(v.x);
-                bins[b].x_max = bins[b].x_max.max(v.x);
-                bins[b].y_min = bins[b].y_min.min(v.y);
-                bins[b].y_max = bins[b].y_max.max(v.y);
-                bin_pts[b].push(v);
+        for bin in bins.iter_mut().take(b1 + 1).skip(b0) {
+            let poly = clip_tri_to_z_slab(tri.verts, bin.z0, bin.z1);
+            if poly.is_empty() {
+                continue;
+            }
+            bin.has_data = true;
+            bin.area += poly_area_3d(&poly);
+            for v in poly {
+                bin.x_min = bin.x_min.min(v.x);
+                bin.x_max = bin.x_max.max(v.x);
+                bin.y_min = bin.y_min.min(v.y);
+                bin.y_max = bin.y_max.max(v.y);
+                bin.pts.push(v);
             }
         }
     }
 
     let mut groups: Vec<DepthBin> = Vec::new();
-    for (i, mut bin) in bins.into_iter().enumerate() {
+    for mut bin in bins {
         if !bin.has_data {
             continue;
         }
-        bin.top_taper = compute_taper_ratio(&bin_pts[i], bin.y_min, bin.y_max);
+        bin.top_taper = compute_taper_ratio(&bin.pts, bin.y_min, bin.y_max);
         groups.push(bin);
     }
     if groups.is_empty() {
@@ -236,14 +304,19 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
 
     let max_h = sz.y.max(1e-6);
     let max_w = sz.x.max(1e-6);
+    let total_area: f64 = groups.iter().map(|g| g.area).sum();
 
-    // Trim ultra-flat front/back ground-skirt bins so empty lawn borders don't spawn 14 mm scraps
-    while groups.len() > 1 && (groups[0].y_max - groups[0].y_min) < 0.14 * max_h {
+    // Gently trim only truly negligible ground-skirt bins (< 8% height AND < 2% surface area)
+    // so architectural courtyards and platforms are preserved.
+    let is_negligible_skirt = |g: &DepthBin| -> bool {
+        let h_ok = (g.y_max - g.y_min) < 0.08 * max_h;
+        let a_ok = total_area <= 1e-9 || (g.area / total_area) < 0.02;
+        h_ok && a_ok
+    };
+    while groups.len() > 1 && is_negligible_skirt(&groups[0]) {
         groups.remove(0);
     }
-    while groups.len() > 1
-        && (groups[groups.len() - 1].y_max - groups[groups.len() - 1].y_min) < 0.14 * max_h
-    {
+    while groups.len() > 1 && is_negligible_skirt(&groups[groups.len() - 1]) {
         groups.pop();
     }
 
@@ -253,8 +326,8 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         let mut best_idx = 0usize;
         let mut best_cost = f64::INFINITY;
         for i in 0..(groups.len() - 1) {
-            let left = groups[i];
-            let right = groups[i + 1];
+            let left = &groups[i];
+            let right = &groups[i + 1];
             let h_diff = ((left.y_max - left.y_min) - (right.y_max - right.y_min)).abs() / max_h;
             let w_diff = ((left.x_max - left.x_min) - (right.x_max - right.x_min)).abs() / max_w;
             let taper_diff = (left.top_taper - right.top_taper).abs();
@@ -274,7 +347,9 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         left.x_max = left.x_max.max(right.x_max);
         left.y_min = left.y_min.min(right.y_min);
         left.y_max = left.y_max.max(right.y_max);
-        left.top_taper = f64::midpoint(left.top_taper, right.top_taper);
+        left.area += right.area;
+        left.pts.extend(right.pts);
+        left.top_taper = compute_taper_ratio(&left.pts, left.y_min, left.y_max);
     }
 
     // Absorb narrow low-height edge/middle slivers (< 15% of Z span) into their nearest neighbor
@@ -307,6 +382,9 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         dst.x_max = dst.x_max.max(removed.x_max);
         dst.y_min = dst.y_min.min(removed.y_min);
         dst.y_max = dst.y_max.max(removed.y_max);
+        dst.area += removed.area;
+        dst.pts.extend(removed.pts);
+        dst.top_taper = compute_taper_ratio(&dst.pts, dst.y_min, dst.y_max);
     }
 
     // Build VolumetricPrimitives and classify into Box-Fold / Step-Fold / Tent-Fold / V-Fold
@@ -679,16 +757,11 @@ pub fn generate_multi_style_popup(
     }
 }
 
-/// Ensures unused imports warning never triggers if `SilhouetteKind` is referenced in tests.
-#[allow(dead_code)]
-fn _marker() -> SilhouetteKind {
-    SilhouetteKind::Rect
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::popup_baker::TexturedTri;
+    use crate::texture::TextureImage;
     use popcraft_math::Vec2;
 
     fn add_box(tris: &mut Vec<TexturedTri>, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) {
