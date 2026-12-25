@@ -258,6 +258,84 @@ pub fn unzip_first_file(bytes: &[u8]) -> Result<Vec<u8>, IoError> {
     Ok(out)
 }
 
+/// Extracts all regular file entries from a ZIP archive (supports stored and DEFLATE entries)
+/// into `(entry_path, bytes)` pairs, verifying CRC-32 and uncompressed sizes.
+pub fn unzip_all_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, IoError> {
+    if !is_zip(bytes) || bytes.len() < 22 {
+        return Err(zip_err("invalid ZIP header"));
+    }
+    let search_start = bytes.len().saturating_sub(22 + 65_535);
+    let mut eocd_pos = None;
+    for i in (search_start..=bytes.len() - 22).rev() {
+        if &bytes[i..i + 4] == b"PK\x05\x06" {
+            eocd_pos = Some(i);
+            break;
+        }
+    }
+    let eocd = eocd_pos.ok_or_else(|| zip_err("missing ZIP end-of-central-directory"))?;
+    let total_entries = usize::from(read_u16(bytes, eocd + 10));
+    let mut cd_pos = read_u32(bytes, eocd + 16) as usize;
+
+    let mut out_files = Vec::with_capacity(total_entries);
+    for _ in 0..total_entries {
+        let cd = bytes
+            .get(cd_pos..cd_pos + 46)
+            .ok_or_else(|| zip_err("truncated ZIP central directory"))?;
+        if &cd[..4] != b"PK\x01\x02" {
+            return Err(zip_err("invalid ZIP central directory signature"));
+        }
+        let method = read_u16(cd, 10);
+        let expected_crc = read_u32(cd, 16);
+        let comp_len = read_u32(cd, 20) as usize;
+        let expected_len = read_u32(cd, 24);
+        let name_len = usize::from(read_u16(cd, 28));
+        let extra_len = usize::from(read_u16(cd, 30));
+        let comment_len = usize::from(read_u16(cd, 32));
+        let local_off = read_u32(cd, 42) as usize;
+
+        let name_bytes = bytes
+            .get(cd_pos + 46..cd_pos + 46 + name_len)
+            .ok_or_else(|| zip_err("truncated ZIP entry name"))?;
+        let name = String::from_utf8_lossy(name_bytes).replace('\\', "/");
+        cd_pos += 46 + name_len + extra_len + comment_len;
+
+        if name.ends_with('/') {
+            continue;
+        }
+
+        let lh = bytes
+            .get(local_off..local_off + 30)
+            .ok_or_else(|| zip_err("truncated ZIP local header"))?;
+        if &lh[..4] != b"PK\x03\x04" {
+            return Err(zip_err("invalid ZIP local header signature"));
+        }
+        let lh_name_len = usize::from(read_u16(lh, 26));
+        let lh_extra_len = usize::from(read_u16(lh, 28));
+        let data_start = local_off + 30 + lh_name_len + lh_extra_len;
+        let data_end = data_start
+            .checked_add(comp_len)
+            .ok_or_else(|| zip_err("ZIP entry length overflow"))?;
+        let payload = bytes
+            .get(data_start..data_end)
+            .ok_or_else(|| zip_err("truncated ZIP entry payload"))?;
+
+        let data = match method {
+            0 => payload.to_vec(),
+            8 => inflate_raw(payload)?,
+            other => {
+                return Err(zip_err(&format!(
+                    "unsupported ZIP compression method {other} for {name}"
+                )));
+            }
+        };
+        if crc32(&data) != expected_crc || (data.len() as u32) != expected_len {
+            return Err(zip_err(&format!("ZIP checksum mismatch for {name}")));
+        }
+        out_files.push((name, data));
+    }
+    Ok(out_files)
+}
+
 fn read_first_cd_entry(bytes: &[u8]) -> Option<(u16, u32, usize, u32, usize)> {
     if bytes.len() < 22 {
         return None;
