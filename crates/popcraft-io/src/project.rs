@@ -1,7 +1,8 @@
 use popcraft_core::{
     CardSpec, Document, EmbeddedTexture, Mechanism, MechanismId, MechanismKind, Rgb,
-    SilhouetteKind,
+    SilhouetteKind, TextureContour,
 };
+use popcraft_math::Vec2;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -128,6 +129,14 @@ pub fn serialize_project(doc: &Document) -> String {
     for t in &doc.textures {
         let _ = writeln!(s, "tex={}|{}", escape_field(&t.slot), t.png_base64);
     }
+    for c in &doc.contours {
+        let pts: Vec<String> = c
+            .points_uv
+            .iter()
+            .map(|p| format!("{:.5},{:.5}", p.x, p.y))
+            .collect();
+        let _ = writeln!(s, "contour={}|{}", escape_field(&c.slot), pts.join(";"));
+    }
     s
 }
 
@@ -143,6 +152,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
     let mut card = CardSpec::default();
     let mut mechanisms = Vec::new();
     let mut textures = Vec::new();
+    let mut contours = Vec::new();
     let mut max_id = 0u32;
 
     for line in lines {
@@ -279,6 +289,23 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                 slot: unescape_field(slot),
                 png_base64: b64.to_string(),
             });
+        } else if let Some(val) = line.strip_prefix("contour=")
+            && let Some((slot, pts_str)) = val.split_once('|')
+        {
+            let mut points_uv = Vec::new();
+            for pair in pts_str.split(';').filter(|p| !p.is_empty()) {
+                if let Some((us, vs)) = pair.split_once(',')
+                    && let (Ok(u), Ok(v)) = (us.parse::<f64>(), vs.parse::<f64>())
+                {
+                    points_uv.push(Vec2::new(u, v));
+                }
+            }
+            if points_uv.len() >= 3 {
+                contours.push(TextureContour {
+                    slot: unescape_field(slot),
+                    points_uv,
+                });
+            }
         }
     }
 
@@ -287,6 +314,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
         card,
         mechanisms,
         textures,
+        contours,
         next_id: max_id + 1,
     })
 }
@@ -344,12 +372,22 @@ mod tests {
 
     #[test]
     fn project_roundtrip_preserves_nesting_and_params() {
-        let doc = Document::sample_stage_card();
+        let mut doc = Document::sample_stage_card();
+        doc.set_contour(
+            "house_front",
+            vec![
+                Vec2::new(0.0, 1.0),
+                Vec2::new(0.5, 0.0),
+                Vec2::new(1.0, 1.0),
+            ],
+        );
         let text = serialize_project(&doc);
         let loaded = deserialize_project(&text).expect("roundtrip parse should succeed");
         assert_eq!(loaded.title, doc.title);
         assert_eq!(loaded.mechanisms.len(), doc.mechanisms.len());
         assert_eq!(loaded.mechanisms[3].parent, doc.mechanisms[3].parent);
+        assert_eq!(loaded.contours.len(), 1);
+        assert_eq!(loaded.contours[0].points_uv.len(), 3);
         assert_eq!(loaded.next_id, doc.next_id);
     }
 }
