@@ -148,4 +148,22 @@ impl TextureImage {
             rgba: out,
         }
     }
+
+    /// Crops a vertical slice `[v_top..v_bottom]` (fractions in `0.0..=1.0`, top-down)
+    /// into a new RGBA8 `TextureImage`.
+    pub fn crop_y_fraction(&self, v_top: f64, v_bottom: f64) -> Self {
+        let y0 = ((v_top.clamp(0.0, 0.99) * f64::from(self.height)).round() as u32)
+            .min(self.height.saturating_sub(1));
+        let y1 = ((v_bottom.clamp(0.01, 1.0) * f64::from(self.height)).round() as u32)
+            .clamp(y0 + 1, self.height);
+        let new_h = y1 - y0;
+        let row_bytes = (self.width as usize) * 4;
+        let start = (y0 as usize) * row_bytes;
+        let end = (y1 as usize) * row_bytes;
+        Self {
+            width: self.width,
+            height: new_h,
+            rgba: self.rgba[start..end].to_vec(),
+        }
+    }
 }
