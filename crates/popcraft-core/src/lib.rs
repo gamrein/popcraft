@@ -131,6 +131,17 @@ pub enum MechanismKind {
         y_max: f64,
         height: f64,
     },
+    /// Complete 1-DOF flat-folding 3D house with 4 walls (front/back gable facades +
+    /// left/right eaves walls) and 2 sloped roof planes with eaves overhang meeting at a ridge.
+    /// Stands as a crisp 3D house at 180° and folds 100% flat at 0°.
+    GableHouse {
+        y_min: f64,
+        y_max: f64,
+        width: f64,
+        wall_height: f64,
+        roof_height: f64,
+        eaves_overhang: f64,
+    },
 }
 
 /// A single placed pop-up mechanism.
@@ -141,7 +152,7 @@ pub struct Mechanism {
     pub color: Rgb,
     /// Optional parent `ParallelBox` onto whose top deck this mechanism is glued.
     pub parent: Option<MechanismId>,
-    /// Optional embedded texture slot (e.g. `"front"`, `"back"`, `"left"`, `"right"`).
+    /// Optional embedded texture slot (e.g. `"front"`, or prefix `"house"` for `GableHouse`).
     pub texture_slot: Option<String>,
     pub kind: MechanismKind,
 }
@@ -187,6 +198,8 @@ pub struct CutPiece2D {
     /// Optional embedded texture slot and `(x, y, w, h)` mm placement inside this cut piece.
     pub texture_slot: Option<String>,
     pub texture_rect: Option<(f64, f64, f64, f64)>,
+    /// Additional textured regions `(slot, (x, y, w, h))` for multi-panel pieces like `GableHouse`.
+    pub extra_textures: Vec<(String, (f64, f64, f64, f64))>,
 }
 
 /// A glue-target strip printed/marked directly on the base card spread or a parent deck.
@@ -487,6 +500,226 @@ impl Mechanism {
                     ],
                 });
             }
+            MechanismKind::GableHouse {
+                y_min,
+                y_max,
+                width,
+                wall_height,
+                roof_height,
+                eaves_overhang,
+            } => {
+                let half_w = width * 0.5;
+                let half_angle = 0.5 * open_angle_rad.clamp(0.0, std::f64::consts::PI);
+                let sin_h = half_angle.sin();
+                let cos_h = half_angle.cos();
+
+                // Side wall base & eaves corners (exact rigid rectangles along +Z)
+                let west_front_base = base_page_point(false, half_w, y_min, open_angle_rad);
+                let west_back_base = base_page_point(false, half_w, y_max, open_angle_rad);
+                let east_front_base = base_page_point(true, half_w, y_min, open_angle_rad);
+                let east_back_base = base_page_point(true, half_w, y_max, open_angle_rad);
+
+                let rise_w = Vec3::new(0.0, 0.0, wall_height);
+                let west_front_eave = west_front_base + rise_w;
+                let west_back_eave = west_back_base + rise_w;
+                let east_front_eave = east_front_base + rise_w;
+                let east_back_eave = east_back_base + rise_w;
+
+                // Exact Pythagorean ridge height preserving rigid roof slope length L_roof
+                let l_roof = half_w.hypot(roof_height);
+                let span_x = half_w * sin_h;
+                let ridge_dz = (l_roof * l_roof - span_x * span_x).max(0.0).sqrt();
+                let ridge_front = Vec3::new(0.0, y_min, west_front_eave.z + ridge_dz);
+                let ridge_back = Vec3::new(0.0, y_max, west_back_eave.z + ridge_dz);
+
+                // Rigid accordion center fold for front & back gable facades
+                let total_h = (wall_height + roof_height).max(1.0);
+                let eave_v = 1.0 - (wall_height / total_h);
+                let gable_front_base = Vec3::new(0.0, y_min + half_w * cos_h, west_front_base.z);
+                let gable_front_peak = gable_front_base + Vec3::new(0.0, 0.0, total_h);
+                let gable_back_base = Vec3::new(0.0, y_max + half_w * cos_h, west_back_base.z);
+                let gable_back_peak = gable_back_base + Vec3::new(0.0, 0.0, total_h);
+
+                let slot_for = |suffix: &str| -> Option<String> {
+                    self.texture_slot.as_ref().map(|p| format!("{p}_{suffix}"))
+                };
+
+                let wall_col = self.color;
+                let side_col = Rgb::new(
+                    wall_col.r.saturating_sub(14),
+                    wall_col.g.saturating_sub(14),
+                    wall_col.b.saturating_sub(14),
+                );
+                let roof_west_col = Rgb::new(196, 46, 40);
+                let roof_east_col = Rgb::new(174, 38, 34);
+
+                // 1. Left & Right side walls (lower eaves walls)
+                panels.push(Panel3D {
+                    vertices: vec![
+                        west_front_base,
+                        west_back_base,
+                        west_back_eave,
+                        west_front_eave,
+                    ],
+                    color: side_col,
+                    label: format!("{} Wand L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: slot_for("left"),
+                    uvs: vec![
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 0.0),
+                    ],
+                });
+                panels.push(Panel3D {
+                    vertices: vec![
+                        east_front_base,
+                        east_back_base,
+                        east_back_eave,
+                        east_front_eave,
+                    ],
+                    color: side_col,
+                    label: format!("{} Wand R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: slot_for("right"),
+                    uvs: vec![
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 0.0),
+                    ],
+                });
+
+                // 2. Front Gable Facade (left & right halves meeting at center crease)
+                let front_slot = slot_for("front");
+                panels.push(Panel3D {
+                    vertices: vec![
+                        west_front_base,
+                        gable_front_base,
+                        gable_front_peak,
+                        west_front_eave,
+                    ],
+                    color: wall_col,
+                    label: format!("{} Front L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: front_slot.clone(),
+                    uvs: vec![
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(0.5, 1.0),
+                        Vec2::new(0.5, 0.0),
+                        Vec2::new(0.0, eave_v),
+                    ],
+                });
+                panels.push(Panel3D {
+                    vertices: vec![
+                        gable_front_base,
+                        east_front_base,
+                        east_front_eave,
+                        gable_front_peak,
+                    ],
+                    color: side_col,
+                    label: format!("{} Front R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: front_slot,
+                    uvs: vec![
+                        Vec2::new(0.5, 1.0),
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(1.0, eave_v),
+                        Vec2::new(0.5, 0.0),
+                    ],
+                });
+
+                // 3. Back Gable Facade (left & right halves meeting at center crease)
+                let back_slot = slot_for("back");
+                panels.push(Panel3D {
+                    vertices: vec![
+                        west_back_base,
+                        gable_back_base,
+                        gable_back_peak,
+                        west_back_eave,
+                    ],
+                    color: wall_col,
+                    label: format!("{} Rück L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: back_slot.clone(),
+                    uvs: vec![
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(0.5, 1.0),
+                        Vec2::new(0.5, 0.0),
+                        Vec2::new(1.0, eave_v),
+                    ],
+                });
+                panels.push(Panel3D {
+                    vertices: vec![
+                        gable_back_base,
+                        east_back_base,
+                        east_back_eave,
+                        gable_back_peak,
+                    ],
+                    color: side_col,
+                    label: format!("{} Rück R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: back_slot,
+                    uvs: vec![
+                        Vec2::new(0.5, 1.0),
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(0.0, eave_v),
+                        Vec2::new(0.5, 0.0),
+                    ],
+                });
+
+                // 4. Left & Right Sloped Roof Planes with eaves overhang
+                let ov = eaves_overhang.max(0.0);
+                let y_ov = Vec3::new(0.0, ov, 0.0);
+                let slope_west = (west_front_eave - ridge_front).normalized();
+                let slope_east = (east_front_eave - ridge_front).normalized();
+
+                panels.push(Panel3D {
+                    vertices: vec![
+                        west_front_eave + slope_west * ov - y_ov,
+                        west_back_eave + slope_west * ov + y_ov,
+                        ridge_back + y_ov,
+                        ridge_front - y_ov,
+                    ],
+                    color: roof_west_col,
+                    label: format!("{} Dach L", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: slot_for("roof_l"),
+                    uvs: vec![
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(1.0, 0.0),
+                        Vec2::new(0.0, 0.0),
+                    ],
+                });
+                panels.push(Panel3D {
+                    vertices: vec![
+                        east_front_eave + slope_east * ov - y_ov,
+                        east_back_eave + slope_east * ov + y_ov,
+                        ridge_back + y_ov,
+                        ridge_front - y_ov,
+                    ],
+                    color: roof_east_col,
+                    label: format!("{} Dach R", self.name),
+                    is_base_page: false,
+                    mechanism_id: Some(self.id),
+                    texture_slot: slot_for("roof_r"),
+                    uvs: vec![
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(0.0, 1.0),
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(1.0, 0.0),
+                    ],
+                });
+            }
         }
         panels
     }
@@ -539,6 +772,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
+                    extra_textures: Vec::new(),
                 }
             }
             MechanismKind::ParallelTent {
@@ -576,6 +810,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
+                    extra_textures: Vec::new(),
                 }
             }
             MechanismKind::VFold {
@@ -644,6 +879,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
+                    extra_textures: Vec::new(),
                 }
             }
             MechanismKind::AsymmetricVFold {
@@ -712,6 +948,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
+                    extra_textures: Vec::new(),
                 }
             }
             MechanismKind::FloatingPlane {
@@ -767,6 +1004,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: self.texture_slot.clone(),
                     texture_rect: Some((0.0, 0.0, width, height)),
+                    extra_textures: Vec::new(),
                 }
             }
             MechanismKind::SideWall {
@@ -796,6 +1034,92 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: self.texture_slot.clone(),
                     texture_rect: Some((0.0, 0.0, w, height)),
+                    extra_textures: Vec::new(),
+                }
+            }
+            MechanismKind::GableHouse {
+                y_min,
+                y_max,
+                width,
+                wall_height,
+                roof_height,
+                ..
+            } => {
+                // Row 1: Single foldable strip [Tab L | Wall L | Roof L | Roof R | Wall R | Tab R]
+                let half_w = width * 0.5;
+                let house_len = (y_max - y_min).max(1.0);
+                let l_roof = half_w.hypot(roof_height);
+                let strip_w = tab_w + wall_height + l_roof + l_roof + wall_height + tab_w;
+
+                let x1 = tab_w;
+                let x2 = x1 + wall_height;
+                let x3 = x2 + l_roof;
+                let x4 = x3 + l_roof;
+                let x5 = x4 + wall_height;
+
+                segments.push(Segment2D { a: Vec2::new(0.0, 0.0), b: Vec2::new(strip_w, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(strip_w, 0.0), b: Vec2::new(strip_w, house_len), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(strip_w, house_len), b: Vec2::new(0.0, house_len), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, house_len), b: Vec2::new(0.0, 0.0), kind: LineKind::Cut });
+
+                segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, house_len), kind: LineKind::Valley });
+                segments.push(Segment2D { a: Vec2::new(x2, 0.0), b: Vec2::new(x2, house_len), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, house_len), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x4, 0.0), b: Vec2::new(x4, house_len), kind: LineKind::Mountain });
+                segments.push(Segment2D { a: Vec2::new(x5, 0.0), b: Vec2::new(x5, house_len), kind: LineKind::Valley });
+
+                annotations.push((Vec2::new(tab_w * 0.5, house_len * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(x5 + tab_w * 0.5, house_len * 0.5), format!("{}R", self.id.0)));
+
+                // Row 2: Front & Back Gable facades (with side glue tabs connecting to Wall L/R)
+                let gap = 8.0;
+                let gy0 = house_len + gap;
+                let total_h = wall_height + roof_height;
+                let mut extra_textures = Vec::new();
+                if let Some(ref prefix) = self.texture_slot {
+                    extra_textures.push((format!("{prefix}_left"), (x1, 0.0, wall_height, house_len)));
+                    extra_textures.push((format!("{prefix}_roof_l"), (x2, 0.0, l_roof, house_len)));
+                    extra_textures.push((format!("{prefix}_roof_r"), (x3, 0.0, l_roof, house_len)));
+                    extra_textures.push((format!("{prefix}_right"), (x4, 0.0, wall_height, house_len)));
+                }
+
+                for (idx, suffix) in ["front", "back"].iter().enumerate() {
+                    let gx = (idx as f64) * (width + 2.0 * tab_w + 10.0) + tab_w;
+                    let y_eave = gy0 + roof_height;
+                    let y_bot = gy0 + total_h;
+                    // Pentagon gable outline
+                    segments.push(Segment2D { a: Vec2::new(gx, y_bot), b: Vec2::new(gx + width, y_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx + width, y_bot), b: Vec2::new(gx + width, y_eave), kind: LineKind::Mountain });
+                    segments.push(Segment2D { a: Vec2::new(gx + width, y_eave), b: Vec2::new(gx + half_w, gy0), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx, y_eave), b: Vec2::new(gx, y_bot), kind: LineKind::Mountain });
+                    // Center vertical fold
+                    segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx + half_w, y_bot), kind: LineKind::Mountain });
+                    // Left & right side glue tabs (glue onto inside of SideWall L/R)
+                    segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_eave), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_eave), b: Vec2::new(gx - tab_w, y_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_bot), b: Vec2::new(gx, y_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx + width, y_eave), b: Vec2::new(gx + width + tab_w, y_eave), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_eave), b: Vec2::new(gx + width + tab_w, y_bot), kind: LineKind::Cut });
+                    segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_bot), b: Vec2::new(gx + width, y_bot), kind: LineKind::Cut });
+                    if let Some(ref prefix) = self.texture_slot {
+                        extra_textures.push((format!("{prefix}_{suffix}"), (gx, gy0, width, total_h)));
+                    }
+                }
+
+                let row2_w = 2.0 * (width + 2.0 * tab_w) + 10.0;
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width: strip_w.max(row2_w),
+                    height: gy0 + total_h,
+                    segments,
+                    annotations,
+                    embedded_targets: Vec::new(),
+                    texture_slot: None,
+                    texture_rect: None,
+                    extra_textures,
                 }
             }
         }
@@ -982,6 +1306,38 @@ impl Mechanism {
                         Vec2::new(x0, y_max),
                     ],
                 }]
+            }
+            MechanismKind::GableHouse {
+                y_min,
+                y_max,
+                width,
+                ..
+            } => {
+                let half_w = width * 0.5;
+                vec![
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}L", self.id.0),
+                        color: self.color,
+                        quad: [
+                            Vec2::new(-half_w - tab_w, y_min),
+                            Vec2::new(-half_w, y_min),
+                            Vec2::new(-half_w, y_max),
+                            Vec2::new(-half_w - tab_w, y_max),
+                        ],
+                    },
+                    GlueTarget2D {
+                        id: self.id,
+                        label: format!("{}R", self.id.0),
+                        color: self.color,
+                        quad: [
+                            Vec2::new(half_w, y_min),
+                            Vec2::new(half_w + tab_w, y_min),
+                            Vec2::new(half_w + tab_w, y_max),
+                            Vec2::new(half_w, y_max),
+                        ],
+                    },
+                ]
             }
         }
     }
@@ -1526,6 +1882,42 @@ impl Document {
                         });
                     }
                 }
+                MechanismKind::GableHouse {
+                    y_min,
+                    y_max,
+                    width,
+                    wall_height,
+                    roof_height,
+                    ..
+                } => {
+                    let half_w = width * 0.5;
+                    let l_roof = half_w.hypot(roof_height);
+                    if y_max <= y_min || width <= 2.0 || wall_height <= 1.0 || roof_height <= 1.0 {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Error,
+                            message: format!("{}: ungültige Hausabmessungen.", m.name),
+                        });
+                    }
+                    let closed_reach = half_w + wall_height + l_roof;
+                    if closed_reach > w + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!(
+                                "{}: Überstand zugeklappt ({closed_reach:.1} mm > Kartenbreite {w:.1} mm).",
+                                m.name
+                            ),
+                        });
+                    }
+                    if y_min < -eps || y_max + half_w > h + eps {
+                        issues.push(ValidationIssue {
+                            mechanism_id: m.id,
+                            severity: Severity::Warning,
+                            message: format!("{}: ragt zugeklappt über obere/untere Kartenkante hinaus.", m.name),
+                        });
+                    }
+                }
             }
         }
         issues
@@ -1908,6 +2300,61 @@ mod tests {
                 .flat_map(|p| p.vertices.iter())
                 .any(|v| v.dist(sw_front_bot) < 1e-6);
             assert!(has_matching_corner, "Front and SideWall detached at {deg}°");
+        }
+    }
+
+    #[test]
+    fn gable_house_preserves_roof_slope_and_folds_flat() {
+        let mut doc = Document::new("GableTest", CardSpec::default());
+        let width = 76.0_f64;
+        let wall_height = 44.0_f64;
+        let roof_height = 38.0_f64;
+        let eaves_overhang = 5.0_f64;
+        doc.add_mechanism(
+            "Haus",
+            Rgb::new(220, 200, 175),
+            MechanismKind::GableHouse {
+                y_min: 48.0,
+                y_max: 122.0,
+                width,
+                wall_height,
+                roof_height,
+                eaves_overhang,
+            },
+        );
+
+        let issues = doc.validate();
+        assert!(
+            issues.is_empty(),
+            "default GableHouse should validate cleanly: {issues:?}"
+        );
+
+        let expected_slope = (width * 0.5).hypot(roof_height) + eaves_overhang;
+        for deg in (0..=180).step_by(15) {
+            let theta = f64::from(deg).to_radians();
+            let panels = doc.evaluate_mechanism_3d(&doc.mechanisms[0], theta);
+            assert_eq!(panels.len(), 8, "GableHouse should produce 8 panels");
+
+            // Roof L is panel index 6: [front_eave_ov, back_eave_ov, back_ridge_ov, front_ridge_ov]
+            let roof_l = &panels[6];
+            let slope_len = roof_l.vertices[0].dist(roof_l.vertices[3]);
+            assert!(
+                (slope_len - expected_slope).abs() < 1e-6,
+                "roof slope length changed at {deg}°: got {slope_len}, expected {expected_slope}"
+            );
+
+            if deg == 0 {
+                for p in &panels {
+                    for v in &p.vertices {
+                        assert!(
+                            v.x.abs() < 1e-9,
+                            "vertex not flat at 0° in {}: x={}",
+                            p.label,
+                            v.x
+                        );
+                    }
+                }
+            }
         }
     }
 }
