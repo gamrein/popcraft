@@ -132,6 +132,17 @@ impl TextureImage {
         out
     }
 
+    /// Dilates edge colors outward by `bleed_px` pixels before compositing onto white,
+    /// providing a clean ~2 mm print bleed outside die-cut silhouettes without changing 3D alpha.
+    pub fn to_rgb_on_white_with_bleed(&self, bleed_px: u32) -> Vec<u8> {
+        if bleed_px == 0 {
+            return self.to_rgb_on_white();
+        }
+        let mut dilated = self.clone();
+        dilated.dilate_bleed(bleed_px);
+        dilated.to_rgb_on_white()
+    }
+
     /// Composites the RGBA image over a solid RGB background color.
     pub fn composite_on_rgb(&self, bg: [u8; 3]) -> Self {
         let mut out = self.rgba.clone();
