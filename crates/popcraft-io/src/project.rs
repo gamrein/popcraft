@@ -1,5 +1,5 @@
 use popcraft_core::{
-    CardSpec, Document, EmbeddedTexture, Mechanism, MechanismId, MechanismKind, Rgb,
+    CardSpec, Document, EmbeddedTexture, Mechanism, MechanismId, MechanismKind, PanelCutout, Rgb,
     SilhouetteKind, TextureContour,
 };
 use popcraft_math::Vec2;
@@ -140,6 +140,20 @@ pub fn serialize_project(doc: &Document) -> String {
             .collect();
         let _ = writeln!(s, "contour={}|{}", escape_field(&c.slot), pts.join(";"));
     }
+    for cut in &doc.cutouts {
+        let _ = writeln!(
+            s,
+            "cutout={}|{:.5},{:.5},{:.5},{:.5},{},{}|{}",
+            escape_field(&cut.slot),
+            cut.u0,
+            cut.v0,
+            cut.u1,
+            cut.v1,
+            u8::from(cut.arched),
+            u8::from(cut.hinged_left),
+            escape_field(&cut.label)
+        );
+    }
     s
 }
 
@@ -157,6 +171,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
     let mut textures = Vec::new();
     let mut base_texture_slot = None;
     let mut contours = Vec::new();
+    let mut cutouts = Vec::new();
     let mut max_id = 0u32;
 
     for line in lines {
@@ -312,6 +327,22 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                     points_uv,
                 });
             }
+        } else if let Some(val) = line.strip_prefix("cutout=") {
+            let parts: Vec<&str> = val.split('|').collect();
+            if parts.len() == 3
+                && let Ok(nums) = parse_f64_list(parts[1], 6)
+            {
+                cutouts.push(PanelCutout {
+                    slot: unescape_field(parts[0]),
+                    u0: nums[0],
+                    v0: nums[1],
+                    u1: nums[2],
+                    v1: nums[3],
+                    arched: nums[4] >= 0.5,
+                    hinged_left: nums[5] >= 0.5,
+                    label: unescape_field(parts[2]),
+                });
+            }
         }
     }
 
@@ -322,6 +353,7 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
         textures,
         base_texture_slot,
         contours,
+        cutouts,
         next_id: max_id + 1,
     })
 }
@@ -380,6 +412,7 @@ mod tests {
     #[test]
     fn project_roundtrip_preserves_nesting_and_params() {
         let mut doc = Document::sample_stage_card();
+        doc.set_base_texture("garden_base");
         doc.set_contour(
             "house_front",
             vec![
@@ -388,13 +421,26 @@ mod tests {
                 Vec2::new(1.0, 1.0),
             ],
         );
+        doc.add_cutout(PanelCutout {
+            slot: "house_front".to_string(),
+            u0: 0.4,
+            v0: 0.6,
+            u1: 0.6,
+            v1: 0.9,
+            arched: true,
+            hinged_left: true,
+            label: "Tür".to_string(),
+        });
         let text = serialize_project(&doc);
         let loaded = deserialize_project(&text).expect("roundtrip parse should succeed");
         assert_eq!(loaded.title, doc.title);
         assert_eq!(loaded.mechanisms.len(), doc.mechanisms.len());
         assert_eq!(loaded.mechanisms[3].parent, doc.mechanisms[3].parent);
+        assert_eq!(loaded.base_texture_slot.as_deref(), Some("garden_base"));
         assert_eq!(loaded.contours.len(), 1);
         assert_eq!(loaded.contours[0].points_uv.len(), 3);
+        assert_eq!(loaded.cutouts.len(), 1);
+        assert!(loaded.cutouts[0].arched && loaded.cutouts[0].hinged_left);
         assert_eq!(loaded.next_id, doc.next_id);
     }
 }
