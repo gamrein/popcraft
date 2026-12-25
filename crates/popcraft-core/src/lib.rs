@@ -498,7 +498,7 @@ impl Mechanism {
                 let p_back_top = p_back_bot + rise;
 
                 // Orient horizontal UV so exterior side view matches OrthoView LeftNegX / RightPosX
-                let (u_front, u_back) = if is_right { (1.0, 0.0) } else { (0.0, 1.0) };
+                let (u_front, u_back) = if is_right { (0.0, 1.0) } else { (1.0, 0.0) };
                 panels.push(Panel3D {
                     vertices: vec![p_front_bot, p_back_bot, p_back_top, p_front_top],
                     color: self.color,
@@ -2022,6 +2022,37 @@ impl Document {
                         let b = contour[(i + 1) % n];
                         let pa = Vec2::new(a.x * width, a.y * height);
                         let pb = Vec2::new(b.x * width, b.y * height);
+                        if pa.y < height - 0.5 || pb.y < height - 0.5 {
+                            piece.segments.push(Segment2D {
+                                a: pa,
+                                b: pb,
+                                kind: LineKind::Cut,
+                            });
+                        }
+                    }
+                }
+            }
+            MechanismKind::SideWall {
+                y_min,
+                y_max,
+                height,
+                ..
+            } => {
+                if let Some(ref slot) = m.texture_slot
+                    && let Some(contour) = self.contour_for(slot)
+                    && contour.len() >= 4
+                {
+                    let wall_len = (y_max - y_min).max(1.0);
+                    piece.segments.retain(|seg| {
+                        seg.kind != LineKind::Cut
+                            || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
+                    });
+                    let count = contour.len();
+                    for i in 0..count {
+                        let pt_a = contour[i];
+                        let pt_b = contour[(i + 1) % count];
+                        let pa = Vec2::new(pt_a.x * wall_len, pt_a.y * height);
+                        let pb = Vec2::new(pt_b.x * wall_len, pt_b.y * height);
                         if pa.y < height - 0.5 || pb.y < height - 0.5 {
                             piece.segments.push(Segment2D {
                                 a: pa,
