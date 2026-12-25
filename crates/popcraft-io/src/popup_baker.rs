@@ -654,3 +654,161 @@ fn pdf_escape(s: &str) -> String {
         .replace('(', "\\(")
         .replace(')', "\\)")
 }
+
+/// Generates a full-bleed storybook meadow & cobblestone-path base card spread texture
+/// aligned to the millimeter with a centered house footprint `(house_w_mm, y_min_mm..y_max_mm)`.
+///
+/// UV convention: `u = 0..1` spans `[-page_w .. +page_w]` (spine at `0.5`);
+/// `v = 0` is back/top (`y = page_h`), `v = 1` is front/bottom (`y = 0`).
+pub fn bake_garden_spread_texture(
+    spread_width_mm: f64,
+    spread_height_mm: f64,
+    house_w_mm: f64,
+    house_y_min_mm: f64,
+    house_y_max_mm: f64,
+    width_px: u32,
+    height_px: u32,
+) -> TextureImage {
+    let mut rgba = vec![255u8; (width_px as usize) * (height_px as usize) * 4];
+    let half_w = spread_width_mm * 0.5;
+    let house_hw = house_w_mm * 0.5;
+    let house_cy = f64::midpoint(house_y_min_mm, house_y_max_mm);
+
+    // Deterministic hash for subtle storybook grain & wildflower placement
+    let hash01 = |ix: i32, iy: i32| -> f64 {
+        let n = ix.wrapping_mul(374_761_393).wrapping_add(iy.wrapping_mul(668_265_263));
+        let n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+        f64::from((n ^ (n >> 16)).cast_unsigned() & 0xFFFF) / 65535.0
+    };
+
+    // Precompute deterministic storybook wildflower positions outside the house & path
+    let mut flowers: Vec<(f64, f64, [f64; 3], f64)> = Vec::new();
+    let palette: [[f64; 3]; 4] = [
+        [255.0, 248.0, 220.0], // daisy white
+        [252.0, 214.0, 74.0],  // buttercup yellow
+        [238.0, 128.0, 148.0], // wild rose pink
+        [134.0, 178.0, 242.0], // forget-me-not blue
+    ];
+    for idx in 0..95_i32 {
+        let fx = (hash01(idx, 11) - 0.5) * (spread_width_mm - 18.0);
+        let fy = 8.0 + hash01(idx, 29) * (spread_height_mm - 16.0);
+        // Keep house footprint & front path center clear of flowers
+        let in_house = fx.abs() < house_hw + 8.0
+            && fy > house_y_min_mm - 6.0
+            && fy < house_y_max_mm + 6.0;
+        let path_cx = (fy * 0.08).sin() * 9.0;
+        let on_path = fy < house_y_min_mm + 2.0 && (fx - path_cx).abs() < 12.0;
+        if !in_house && !on_path {
+            let col = palette[(idx.cast_unsigned() as usize) % palette.len()];
+            let radius = 1.4 + hash01(idx, 47) * 1.1;
+            flowers.push((fx, fy, col, radius));
+        }
+    }
+
+    for py in 0..height_px {
+        let frac_v = (f64::from(py) + 0.5) / f64::from(height_px);
+        let y_mm = (1.0 - frac_v) * spread_height_mm;
+        for px in 0..width_px {
+            let frac_u = (f64::from(px) + 0.5) / f64::from(width_px);
+            let x_mm = (frac_u - 0.5) * spread_width_mm;
+
+            // 1. Layered storybook meadow green with rolling wave shading
+            let wave = (x_mm * 0.045 + (y_mm * 0.03).sin() * 1.4).sin() * 0.5
+                + (y_mm * 0.055 - x_mm * 0.02).cos() * 0.5;
+            let dist_center = (x_mm / half_w).hypot((y_mm - house_cy) / (spread_height_mm * 0.6));
+            let vignette = (1.0 - dist_center * 0.22).clamp(0.76, 1.04);
+            let grain = (hash01(px.cast_signed(), py.cast_signed()) - 0.5) * 6.0;
+
+            let mut red = (158.0 + wave * 12.0) * vignette + grain;
+            let mut green = (196.0 + wave * 14.0) * vignette + grain;
+            let mut blue = (118.0 + wave * 8.0) * vignette + grain * 0.6;
+
+            // Back meadow slightly softer sunlit sage behind the house
+            if y_mm > house_y_max_mm {
+                let back_t = ((y_mm - house_y_max_mm) / 55.0).clamp(0.0, 1.0);
+                red += back_t * 14.0;
+                green += back_t * 10.0;
+                blue += back_t * 12.0;
+            }
+
+            // 2. Curved warm cobblestone garden path from front door (0, house_y_min_mm) to front edge (y = 0)
+            if y_mm <= house_y_min_mm + 4.0 {
+                let t_path = (1.0 - y_mm / house_y_min_mm.max(1.0)).clamp(0.0, 1.0);
+                let path_cx = (t_path * std::f64::consts::PI * 1.1).sin() * 8.5;
+                let path_hw = 7.5 + t_path * 5.5;
+                let dx_path = (x_mm - path_cx).abs();
+                if dx_path < path_hw + 3.0 {
+                    let edge_blend = ((path_hw + 2.5 - dx_path) / 3.5).clamp(0.0, 1.0);
+                    // Cobblestone tile pattern
+                    let row = (y_mm / 5.5).floor();
+                    let col_off = if (row as i32) % 2 == 0 { 0.0 } else { 3.2 };
+                    let sx = ((x_mm - path_cx + col_off) / 6.4).fract();
+                    let sy = (y_mm / 5.5).fract();
+                    let in_stone = (sx - 0.5).abs() < 0.40 && (sy - 0.5).abs() < 0.38;
+                    let stone_shade = if in_stone {
+                        let jitter = hash01(
+                            ((x_mm - path_cx + col_off) / 6.4).floor() as i32,
+                            row as i32,
+                        ) * 18.0
+                            - 9.0;
+                        [216.0 + jitter, 198.0 + jitter * 0.9, 166.0 + jitter * 0.8]
+                    } else {
+                        [174.0, 158.0, 130.0] // warm mortar
+                    };
+                    red = red * (1.0 - edge_blend) + stone_shade[0] * edge_blend;
+                    green = green * (1.0 - edge_blend) + stone_shade[1] * edge_blend;
+                    blue = blue * (1.0 - edge_blend) + stone_shade[2] * edge_blend;
+                }
+            }
+
+            // 3. Soft warm ambient occlusion / house footprint shadow
+            let gap_x = (x_mm.abs() - house_hw).max(0.0);
+            let gap_y = if y_mm < house_y_min_mm {
+                house_y_min_mm - y_mm
+            } else if y_mm > house_y_max_mm {
+                y_mm - house_y_max_mm
+            } else {
+                0.0
+            };
+            let dist_house = gap_x.hypot(gap_y);
+            if dist_house < 8.0 {
+                let shadow = if dist_house < 0.5 {
+                    0.82
+                } else {
+                    0.82 + (dist_house / 8.0) * 0.18
+                };
+                red *= shadow;
+                green *= shadow;
+                blue *= shadow;
+            }
+
+            // 4. Tiny storybook wildflowers
+            for &(fx, fy, fcol, fr) in &flowers {
+                let dist_fl = (x_mm - fx).hypot(y_mm - fy);
+                if dist_fl < fr {
+                    if dist_fl < fr * 0.38 {
+                        red = 248.0;
+                        green = 198.0;
+                        blue = 48.0;
+                    } else {
+                        red = fcol[0];
+                        green = fcol[1];
+                        blue = fcol[2];
+                    }
+                }
+            }
+
+            let idx = ((py * width_px + px) as usize) * 4;
+            rgba[idx] = red.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 1] = green.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 2] = blue.clamp(0.0, 255.0).round() as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    TextureImage {
+        width: width_px,
+        height: height_px,
+        rgba,
+    }
+}
