@@ -198,8 +198,20 @@ pub struct CutPiece2D {
     /// Optional embedded texture slot and `(x, y, w, h)` mm placement inside this cut piece.
     pub texture_slot: Option<String>,
     pub texture_rect: Option<(f64, f64, f64, f64)>,
-    /// Additional textured regions `(slot, (x, y, w, h))` for multi-panel pieces like `GableHouse`.
-    pub extra_textures: Vec<(String, (f64, f64, f64, f64))>,
+    /// Additional textured regions for multi-panel pieces like `GableHouse`.
+    pub extra_textures: Vec<TexturePlacement2D>,
+}
+
+/// A 2D texture placement on a cut piece, with optional 90° clockwise quarter-turn rotation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TexturePlacement2D {
+    pub slot: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// Clockwise quarter-turns: `0` = 0°, `1` = 90° CW, `2` = 180°, `3` = 270° CW.
+    pub rot_quarters: u8,
 }
 
 /// A glue-target strip printed/marked directly on the base card spread or a parent deck.
@@ -1071,20 +1083,72 @@ impl Mechanism {
                 annotations.push((Vec2::new(tab_w * 0.5, house_len * 0.5), format!("{}L", self.id.0)));
                 annotations.push((Vec2::new(x5 + tab_w * 0.5, house_len * 0.5), format!("{}R", self.id.0)));
 
+                // Clear part names & fold-line labels on Row 1 strip
+                annotations.push((Vec2::new(f64::midpoint(x1, x2), house_len * 0.5), "WAND L".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x2, x3), house_len * 0.5), "DACH L".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x3, x4), house_len * 0.5), "DACH R".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x4, x5), house_len * 0.5), "WAND R".to_string()));
+
+                annotations.push((Vec2::new(x1, 4.0), "TAL".to_string()));
+                annotations.push((Vec2::new(x2, 4.0), "BERG".to_string()));
+                annotations.push((Vec2::new(x3, 4.0), "FIRST".to_string()));
+                annotations.push((Vec2::new(x4, 4.0), "BERG".to_string()));
+                annotations.push((Vec2::new(x5, 4.0), "TAL".to_string()));
+
+                // Gable-to-wall glue hints at front (y=0) and back (y=house_len) of Wand L / Wand R
+                annotations.push((Vec2::new(f64::midpoint(x1, x2), 9.0), "FL".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x1, x2), house_len - 5.0), "RL".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x4, x5), 9.0), "FR".to_string()));
+                annotations.push((Vec2::new(f64::midpoint(x4, x5), house_len - 5.0), "RR".to_string()));
+
                 // Row 2: Front & Back Gable facades (with side glue tabs connecting to Wall L/R)
-                let gap = 8.0;
+                let gap = 10.0;
                 let gy0 = house_len + gap;
                 let total_h = wall_height + roof_height;
                 let mut extra_textures = Vec::new();
                 if let Some(ref prefix) = self.texture_slot {
-                    extra_textures.push((format!("{prefix}_left"), (x1, 0.0, wall_height, house_len)));
-                    extra_textures.push((format!("{prefix}_roof_l"), (x2, 0.0, l_roof, house_len)));
-                    extra_textures.push((format!("{prefix}_roof_r"), (x3, 0.0, l_roof, house_len)));
-                    extra_textures.push((format!("{prefix}_right"), (x4, 0.0, wall_height, house_len)));
+                    // Rotate strip textures 90° CW (left side) / 270° CW (right side) so ground meets
+                    // tabs 1L/1R, eaves meet roof eaves, and ridge meets ridge without distortion.
+                    extra_textures.push(TexturePlacement2D {
+                        slot: format!("{prefix}_left"),
+                        x: x1,
+                        y: 0.0,
+                        w: wall_height,
+                        h: house_len,
+                        rot_quarters: 1,
+                    });
+                    extra_textures.push(TexturePlacement2D {
+                        slot: format!("{prefix}_roof_l"),
+                        x: x2,
+                        y: 0.0,
+                        w: l_roof,
+                        h: house_len,
+                        rot_quarters: 1,
+                    });
+                    extra_textures.push(TexturePlacement2D {
+                        slot: format!("{prefix}_roof_r"),
+                        x: x3,
+                        y: 0.0,
+                        w: l_roof,
+                        h: house_len,
+                        rot_quarters: 3,
+                    });
+                    extra_textures.push(TexturePlacement2D {
+                        slot: format!("{prefix}_right"),
+                        x: x4,
+                        y: 0.0,
+                        w: wall_height,
+                        h: house_len,
+                        rot_quarters: 3,
+                    });
                 }
 
-                for (idx, suffix) in ["front", "back"].iter().enumerate() {
-                    let gx = (idx as f64) * (width + 2.0 * tab_w + 10.0) + tab_w;
+                let gable_specs = [
+                    ("front", "FRONT", "FL", "FR"),
+                    ("back", "RÜCK", "RL", "RR"),
+                ];
+                for (idx, (suffix, title, tab_l, tab_r)) in gable_specs.iter().enumerate() {
+                    let gx = (idx as f64) * (width + 2.0 * tab_w + 12.0) + tab_w;
                     let y_eave = gy0 + roof_height;
                     let y_bot = gy0 + total_h;
                     // Pentagon gable outline
@@ -1093,7 +1157,7 @@ impl Mechanism {
                     segments.push(Segment2D { a: Vec2::new(gx + width, y_eave), b: Vec2::new(gx + half_w, gy0), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx, y_eave), b: Vec2::new(gx, y_bot), kind: LineKind::Mountain });
-                    // Center vertical fold
+                    // Center vertical fold (accordion mountain fold)
                     segments.push(Segment2D { a: Vec2::new(gx + half_w, gy0), b: Vec2::new(gx + half_w, y_bot), kind: LineKind::Mountain });
                     // Left & right side glue tabs (glue onto inside of SideWall L/R)
                     segments.push(Segment2D { a: Vec2::new(gx - tab_w, y_eave), b: Vec2::new(gx, y_eave), kind: LineKind::Cut });
@@ -1102,12 +1166,25 @@ impl Mechanism {
                     segments.push(Segment2D { a: Vec2::new(gx + width, y_eave), b: Vec2::new(gx + width + tab_w, y_eave), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_eave), b: Vec2::new(gx + width + tab_w, y_bot), kind: LineKind::Cut });
                     segments.push(Segment2D { a: Vec2::new(gx + width + tab_w, y_bot), b: Vec2::new(gx + width, y_bot), kind: LineKind::Cut });
+
+                    let tab_mid_y = f64::midpoint(y_eave, y_bot);
+                    annotations.push((Vec2::new(gx - tab_w * 0.5, tab_mid_y), (*tab_l).to_string()));
+                    annotations.push((Vec2::new(gx + width + tab_w * 0.5, tab_mid_y), (*tab_r).to_string()));
+                    annotations.push((Vec2::new(gx + half_w, gy0 + 4.5), format!("{title} (BERG)")));
+
                     if let Some(ref prefix) = self.texture_slot {
-                        extra_textures.push((format!("{prefix}_{suffix}"), (gx, gy0, width, total_h)));
+                        extra_textures.push(TexturePlacement2D {
+                            slot: format!("{prefix}_{suffix}"),
+                            x: gx,
+                            y: gy0,
+                            w: width,
+                            h: total_h,
+                            rot_quarters: 0,
+                        });
                     }
                 }
 
-                let row2_w = 2.0 * (width + 2.0 * tab_w) + 10.0;
+                let row2_w = 2.0 * (width + 2.0 * tab_w) + 12.0;
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
