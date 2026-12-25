@@ -9,23 +9,27 @@ use popcraft_math::{Vec2, Vec3};
 
 use crate::deflate::zlib_compress;
 use crate::error::IoError;
-use crate::image_codec::{decode_image_file, encode_png};
+use crate::image_codec::encode_png;
 use crate::texture::TextureImage;
 
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
-/// Triangle with vertex positions and OBJ UV coordinates.
+/// Triangle with vertex positions, OBJ/GLB UV coordinates, and material texture index.
 #[derive(Debug, Clone, Copy)]
 pub struct TexturedTri {
     pub verts: [Vec3; 3],
     pub uvs: [Vec2; 3],
+    pub tex_idx: usize,
 }
 
-/// Loaded textured 3D model ready for orthographic pop-up baking.
+/// Loaded textured 3D model ready for orthographic pop-up baking (single or multi-material).
 #[derive(Debug, Clone)]
 pub struct TexturedModel {
     pub tris: Vec<TexturedTri>,
+    /// Primary texture (`tex_idx == 0`).
     pub texture: TextureImage,
+    /// Additional material textures (`tex_idx >= 1`).
+    pub extra_textures: Vec<TextureImage>,
     pub min: Vec3,
     pub max: Vec3,
 }
@@ -38,168 +42,70 @@ impl TexturedModel {
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
+
+    pub fn texture_at(&self, idx: usize) -> &TextureImage {
+        if idx == 0 {
+            &self.texture
+        } else {
+            self.extra_textures
+                .get(idx - 1)
+                .unwrap_or(&self.texture)
+        }
+    }
+
+    pub fn recompute_bounds(&mut self) {
+        if self.tris.is_empty() {
+            return;
+        }
+        let mut min = self.tris[0].verts[0];
+        let mut max = min;
+        for tri in &self.tris {
+            for &p in &tri.verts {
+                min.x = min.x.min(p.x);
+                min.y = min.y.min(p.y);
+                min.z = min.z.min(p.z);
+                max.x = max.x.max(p.x);
+                max.y = max.y.max(p.y);
+                max.z = max.z.max(p.z);
+            }
+        }
+        self.min = min;
+        self.max = max;
+    }
+
+    /// Rotates the model around the vertical Y axis by `quarter_turns * 90°` counter-clockwise.
+    pub fn rotate_y_90(&mut self, quarter_turns: u8) {
+        let turns = quarter_turns % 4;
+        if turns == 0 {
+            return;
+        }
+        for tri in &mut self.tris {
+            for v in &mut tri.verts {
+                *v = match turns {
+                    1 => Vec3::new(v.z, v.y, -v.x),
+                    2 => Vec3::new(-v.x, v.y, -v.z),
+                    3 => Vec3::new(-v.z, v.y, v.x),
+                    _ => *v,
+                };
+            }
+        }
+        self.recompute_bounds();
+    }
+
+    /// Converts a Z-up model (e.g. raw Blender export) into Y-up coordinates (`y' = z, z' = -y`).
+    pub fn swap_y_z(&mut self) {
+        for tri in &mut self.tris {
+            for v in &mut tri.verts {
+                *v = Vec3::new(v.x, v.z, -v.y);
+            }
+        }
+        self.recompute_bounds();
+    }
 }
 
-/// Loads a Wavefront `.obj` together with its first referenced `map_Kd` PNG/BMP/PPM texture.
+/// Loads a Wavefront `.obj` together with its referenced `map_Kd` texture(s).
 pub fn load_textured_obj(obj_path: &Path) -> Result<TexturedModel, IoError> {
-    let text = fs::read_to_string(obj_path)?;
-    let base_dir = obj_path.parent().unwrap_or_else(|| Path::new("."));
-
-    let mut positions = Vec::new();
-    let mut texcoords = Vec::new();
-    let mut tris = Vec::new();
-    let mut mtl_file: Option<String> = None;
-
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let Some(keyword) = parts.next() else {
-            continue;
-        };
-        match keyword {
-            "mtllib" => {
-                if let Some(name) = line.strip_prefix("mtllib").map(str::trim) {
-                    mtl_file = Some(name.to_string());
-                }
-            }
-            "v" => {
-                let x = parse_next_f64(&mut parts)?;
-                let y = parse_next_f64(&mut parts)?;
-                let z = parse_next_f64(&mut parts)?;
-                positions.push(Vec3::new(x, y, z));
-            }
-            "vt" => {
-                let u = parse_next_f64(&mut parts)?;
-                let v = parse_next_f64(&mut parts).unwrap_or(0.0);
-                texcoords.push(Vec2::new(u, v));
-            }
-            "f" => {
-                let mut face_items = Vec::new();
-                for tok in parts {
-                    let mut segs = tok.split('/');
-                    let vi_raw: isize = segs
-                        .next()
-                        .ok_or_else(|| IoError::Parse {
-                            format: "OBJ",
-                            line: None,
-                            message: format!("missing vertex index in '{tok}'"),
-                        })?
-                        .parse()
-                        .map_err(|_| IoError::Parse {
-                            format: "OBJ",
-                            line: None,
-                            message: format!("invalid vertex index in '{tok}'"),
-                        })?;
-                    let vi = resolve_index(vi_raw, positions.len())?;
-                    let ti = segs
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .and_then(|s| s.parse::<isize>().ok())
-                        .and_then(|raw| resolve_index(raw, texcoords.len()).ok());
-                    face_items.push((vi, ti));
-                }
-                for i in 1..face_items.len().saturating_sub(1) {
-                    let (v0, t0) = face_items[0];
-                    let (v1, t1) = face_items[i];
-                    let (v2, t2) = face_items[i + 1];
-                    tris.push(TexturedTri {
-                        verts: [positions[v0], positions[v1], positions[v2]],
-                        uvs: [
-                            t0.map_or(Vec2::ZERO, |idx| texcoords[idx]),
-                            t1.map_or(Vec2::ZERO, |idx| texcoords[idx]),
-                            t2.map_or(Vec2::ZERO, |idx| texcoords[idx]),
-                        ],
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if positions.is_empty() || tris.is_empty() {
-        return Err(IoError::Parse {
-            format: "OBJ",
-            line: None,
-            message: "OBJ contains no geometry".to_string(),
-        });
-    }
-
-    let mut min = positions[0];
-    let mut max = positions[0];
-    for &p in &positions[1..] {
-        min.x = min.x.min(p.x);
-        min.y = min.y.min(p.y);
-        min.z = min.z.min(p.z);
-        max.x = max.x.max(p.x);
-        max.y = max.y.max(p.y);
-        max.z = max.z.max(p.z);
-    }
-
-    let tex_path = mtl_file
-        .and_then(|mtl_name| find_map_kd(&base_dir.join(mtl_name)).ok().flatten())
-        .map(|rel| base_dir.join(rel))
-        .ok_or_else(|| IoError::Parse {
-            format: "MTL",
-            line: None,
-            message: "no map_Kd texture referenced in MTL".to_string(),
-        })?;
-    let texture = decode_image_file(&tex_path)?;
-
-    Ok(TexturedModel {
-        tris,
-        texture,
-        min,
-        max,
-    })
-}
-
-fn find_map_kd(mtl_path: &Path) -> Result<Option<String>, IoError> {
-    let text = fs::read_to_string(mtl_path)?;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if let Some(rest) = line.strip_prefix("map_Kd") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_string()));
-            }
-        }
-    }
-    Ok(None)
-}
-
-fn parse_next_f64<'a>(parts: &mut impl Iterator<Item = &'a str>) -> Result<f64, IoError> {
-    parts
-        .next()
-        .ok_or_else(|| IoError::Parse {
-            format: "OBJ",
-            line: None,
-            message: "missing float component".to_string(),
-        })?
-        .parse::<f64>()
-        .map_err(|_| IoError::Parse {
-            format: "OBJ",
-            line: None,
-            message: "invalid float value".to_string(),
-        })
-}
-
-fn resolve_index(raw: isize, len: usize) -> Result<usize, IoError> {
-    let idx = match raw.cmp(&0) {
-        std::cmp::Ordering::Greater => raw - 1,
-        std::cmp::Ordering::Less => len.cast_signed() + raw,
-        std::cmp::Ordering::Equal => -1,
-    };
-    if idx < 0 || idx >= len.cast_signed() {
-        return Err(IoError::Parse {
-            format: "OBJ",
-            line: None,
-            message: format!("index {raw} out of bounds (len={len})"),
-        });
-    }
-    Ok(idx.cast_unsigned())
+    crate::model_loader::load_textured_model(obj_path)
 }
 
 /// Cardinal and sloped-roof orthographic view directions for baking a 3D model into pop-up panels.
@@ -241,6 +147,22 @@ pub fn render_ortho_view(
     pad_frac: f64,
     bleed_px: u32,
 ) -> TextureImage {
+    render_ortho_depth_slice(model, view, width_px, height_px, pad_frac, bleed_px, (0.0, 1.0))
+}
+
+/// Renders a depth-clipped orthographic slice `depth_range = (min_frac, max_frac)` (where `0.0` is
+/// the farthest back and `1.0` is closest to the camera) using the **full model's projected bounds**
+/// so multiple pop-up depth layers align 1-to-1 in 3D space.
+pub fn render_ortho_depth_slice(
+    model: &TexturedModel,
+    view: OrthoView,
+    width_px: u32,
+    height_px: u32,
+    pad_frac: f64,
+    bleed_px: u32,
+    depth_range: (f64, f64),
+) -> TextureImage {
+    let (depth_min_frac, depth_max_frac) = depth_range;
     let w = width_px as usize;
     let h = height_px as usize;
     let mut rgba = vec![0u8; w * h * 4];
@@ -248,17 +170,24 @@ pub fn render_ortho_view(
 
     let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY);
     for tri in &model.tris {
         for &v in &tri.verts {
-            let (u, vv, _) = view.project(v);
+            let (u, vv, z) = view.project(v);
             min_u = min_u.min(u);
             max_u = max_u.max(u);
             min_v = min_v.min(vv);
             max_v = max_v.max(vv);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
         }
     }
     let u_span = (max_u - min_u).max(1e-6);
     let v_span = (max_v - min_v).max(1e-6);
+    let z_span = (max_z - min_z).max(1e-6);
+    let z_lo = min_z + depth_min_frac.clamp(0.0, 1.0) * z_span - 1e-6;
+    let z_hi = min_z + depth_max_frac.clamp(0.0, 1.0) * z_span + 1e-6;
+
     let u_c = f64::midpoint(min_u, max_u);
     let v_c = f64::midpoint(min_v, max_v);
     let scale = (f64::from(width_px) * (1.0 - 2.0 * pad_frac) / u_span)
@@ -271,6 +200,12 @@ pub fn render_ortho_view(
         let p0 = view.project(tri.verts[0]);
         let p1 = view.project(tri.verts[1]);
         let p2 = view.project(tri.verts[2]);
+
+        let tri_z_min = p0.2.min(p1.2).min(p2.2);
+        let tri_z_max = p0.2.max(p1.2).max(p2.2);
+        if tri_z_max < z_lo || tri_z_min > z_hi {
+            continue;
+        }
 
         let x0 = half_w + (p0.0 - u_c) * scale;
         let y0 = half_h - (p0.1 - v_c) * scale;
@@ -289,6 +224,7 @@ pub fn render_ortho_view(
         let max_x = x0.max(x1).max(x2).ceil().min(f64::from(width_px - 1)) as usize;
         let min_y = y0.min(y1).min(y2).floor().max(0.0) as usize;
         let max_y = y0.max(y1).max(y2).ceil().min(f64::from(height_px - 1)) as usize;
+        let tex = model.texture_at(tri.tex_idx);
 
         for py in min_y..=max_y {
             let fpy = py as f64 + 0.5;
@@ -301,11 +237,14 @@ pub fn render_ortho_view(
                     continue;
                 }
                 let z = w0 * p0.2 + w1 * p1.2 + w2 * p2.2;
+                if z < z_lo || z > z_hi {
+                    continue;
+                }
                 let idx = py * w + px;
                 if z > zbuf[idx] {
                     zbuf[idx] = z;
                     let uv = tri.uvs[0] * w0 + tri.uvs[1] * w1 + tri.uvs[2] * w2;
-                    let col = model.texture.sample_uv(uv);
+                    let col = tex.sample_uv(uv);
                     let pidx = idx * 4;
                     rgba[pidx] = col[0];
                     rgba[pidx + 1] = col[1];
