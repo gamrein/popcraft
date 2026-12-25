@@ -21,6 +21,7 @@ use popcraft_viewport::{Camera3D, build_sorted_render_polys};
 enum ImportModeChoice {
     Auto,
     DepthSlices,
+    CrossSlices,
     GableHouse,
 }
 
@@ -276,6 +277,9 @@ impl PopCraftApp {
             ImportModeChoice::DepthSlices => AutoPopupMode::DepthSlices {
                 layers: self.import_state.layers.clamp(2, 5),
             },
+            ImportModeChoice::CrossSlices => AutoPopupMode::CrossSlices {
+                layers: self.import_state.layers.clamp(2, 5),
+            },
             ImportModeChoice::GableHouse => AutoPopupMode::GableHouse,
         };
         let opts = AutoPopupOptions {
@@ -422,7 +426,7 @@ impl PopCraftApp {
                     );
                 });
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Modus:");
                     if ui
                         .selectable_value(&mut self.import_state.mode, ImportModeChoice::Auto, "Auto")
@@ -435,6 +439,16 @@ impl PopCraftApp {
                             &mut self.import_state.mode,
                             ImportModeChoice::DepthSlices,
                             "Tiefen-Kulisse",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.mode,
+                            ImportModeChoice::CrossSlices,
+                            "Kreuz-Modell",
                         )
                         .changed()
                     {
