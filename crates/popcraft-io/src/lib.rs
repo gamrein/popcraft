@@ -505,27 +505,433 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             );
         }
     }
-    // Page 2 legend footer
+    // Page 2 registration marks (for duplex alignment with Page 3) & legend footer
+    draw_registration_marks(&mut p2, sheet_width_mm, p2_height_mm);
     let _ = writeln!(
         p2,
-        "0.15 0.15 0.15 rg BT /F1 7.5 Tf {:.2} {:.2} Td (Legende: Schnitt = schwarz durchgezogen | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Klebelaschen: 1L/1R auf Grundkarte, FL/FR/RL/RR innen an Wand L/R) Tj ET",
+        "0.15 0.15 0.15 rg BT /F1 7.5 Tf {:.2} {:.2} Td (Legende: Schnitt = schwarz durchgezogen | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Klebelaschen: 1L/1R Grundkarte, FL/FR/RL/RR Giebel, IL/IR Innenraum) Tj ET",
         12.0 * MM_TO_PT,
         5.0 * MM_TO_PT
     );
 
-    build_two_page_pdf(sheet_width_pt, sheet_height_pt, p2_height_pt, &p1, &p2, &pdf_images)
+    // Page 3 content stream: Horizontally mirrored Duplex back-side print
+    // (warm interior plaster + timber roof-rafter underside so open windows & eaves show no blank white paper)
+    let mut p3 = String::new();
+    draw_registration_marks(&mut p3, sheet_width_mm, p2_height_mm);
+    let _ = writeln!(
+        p3,
+        "0.2 0.2 0.2 rg BT /F2 9 Tf {:.2} {:.2} Td ({}) Tj ET",
+        12.0 * MM_TO_PT,
+        (p2_height_mm - 7.0) * MM_TO_PT,
+        pdf_escape(&format!(
+            "PopCraft - {} [Seite 3: Duplex-Rückseite, gespiegelt]",
+            doc.title
+        ))
+    );
+    let _ = writeln!(
+        p3,
+        "0.35 0.35 0.35 rg BT /F1 7.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        12.0 * MM_TO_PT,
+        5.0 * MM_TO_PT,
+        pdf_escape("Duplex-Hinweis: Seite 2 + Seite 3 beidseitig drucken [an kurzer Kante spiegeln / Querformat]. Fadenkreuze in den Ecken dienen der Passerkontrolle.")
+    );
+    for pp in &packed {
+        let px_off = pp.x;
+        let py_top = p2_height_mm - pp.y - 14.0;
+        let mirror_x = |x_mm: f64| -> f64 { (sheet_width_mm - x_mm) * MM_TO_PT };
+
+        // Fill mirrored panels with warm interior plaster or timber roof underside (+1.5 mm bleed)
+        for tp in &pp.piece.extra_textures {
+            let is_roof = tp.slot.contains("roof");
+            if is_roof {
+                let _ = writeln!(p3, "0.58 0.41 0.28 rg"); // warm dark timber rafters
+            } else {
+                let _ = writeln!(p3, "0.94 0.90 0.81 rg"); // warm cozy interior plaster
+            }
+            let x_left_mm = sheet_width_mm - (px_off + tp.x + tp.w) - 1.5;
+            let y_bot_mm = py_top - tp.y - tp.h - 1.5;
+            let _ = writeln!(
+                p3,
+                "{:.2} {:.2} {:.2} {:.2} re f",
+                x_left_mm * MM_TO_PT,
+                y_bot_mm * MM_TO_PT,
+                (tp.w + 3.0) * MM_TO_PT,
+                (tp.h + 3.0) * MM_TO_PT
+            );
+            // Subtle timber beam lines on roof undersides
+            if is_roof {
+                let _ = writeln!(p3, "0.46 0.31 0.20 RG 0.4 w [] 0 d");
+                let beams = 6usize;
+                for i in 1..beams {
+                    let bx = (x_left_mm + (tp.w + 3.0) * (i as f64) / (beams as f64)) * MM_TO_PT;
+                    let _ = writeln!(
+                        p3,
+                        "{bx:.2} {:.2} m {bx:.2} {:.2} l S",
+                        y_bot_mm * MM_TO_PT,
+                        (y_bot_mm + tp.h + 3.0) * MM_TO_PT
+                    );
+                }
+            }
+        }
+        if let Some((tx, ty, tw, th)) = pp.piece.texture_rect {
+            let _ = writeln!(p3, "0.94 0.90 0.81 rg");
+            let x_left_mm = sheet_width_mm - (px_off + tx + tw) - 1.5;
+            let y_bot_mm = py_top - ty - th - 1.5;
+            let _ = writeln!(
+                p3,
+                "{:.2} {:.2} {:.2} {:.2} re f",
+                x_left_mm * MM_TO_PT,
+                y_bot_mm * MM_TO_PT,
+                (tw + 3.0) * MM_TO_PT,
+                (th + 3.0) * MM_TO_PT
+            );
+        }
+        // Subtle mirrored fold helper lines on back side
+        for seg in &pp.piece.segments {
+            match seg.kind {
+                LineKind::Mountain | LineKind::Valley => {
+                    let _ = writeln!(p3, "0.45 0.40 0.35 RG 0.45 w [4 3] 0 d");
+                }
+                LineKind::Cut | LineKind::GlueArea => continue,
+            }
+            let x1 = mirror_x(px_off + seg.a.x);
+            let y1 = (py_top - seg.a.y) * MM_TO_PT;
+            let x2 = mirror_x(px_off + seg.b.x);
+            let y2 = (py_top - seg.b.y) * MM_TO_PT;
+            let _ = writeln!(p3, "{x1:.2} {y1:.2} m {x2:.2} {y2:.2} l S");
+        }
+    }
+
+    // Page 4 content stream: Illustrated Step-by-Step Assembly Guide & Parts List
+    let p4 = build_assembly_guide_page(doc, sheet_width_mm, sheet_height_mm);
+
+    let pages = [
+        (sheet_width_pt, sheet_height_pt, p1.as_str()),
+        (sheet_width_pt, p2_height_pt, p2.as_str()),
+        (sheet_width_pt, p2_height_pt, p3.as_str()),
+        (sheet_width_pt, sheet_height_pt, p4.as_str()),
+    ];
+    build_multi_page_pdf(&pages, &pdf_images)
 }
 
 pub fn write_pdf(doc: &Document, path: &Path) -> std::io::Result<()> {
     fs::write(path, export_pdf_bytes(doc))
 }
 
-fn build_two_page_pdf(
-    w_pt: f64,
-    h1_pt: f64,
-    h2_pt: f64,
-    content1: &str,
-    content2: &str,
+fn draw_registration_marks(s: &mut String, w_mm: f64, h_mm: f64) {
+    let corners = [
+        (7.0, 7.0),
+        (w_mm - 7.0, 7.0),
+        (7.0, h_mm - 7.0),
+        (w_mm - 7.0, h_mm - 7.0),
+    ];
+    let _ = writeln!(s, "0.25 0.25 0.25 RG 0.45 w [] 0 d");
+    for (cx_mm, cy_mm) in corners {
+        let cx = cx_mm * MM_TO_PT;
+        let cy = cy_mm * MM_TO_PT;
+        let arm = 3.2 * MM_TO_PT;
+        let box_r = 1.4 * MM_TO_PT;
+        let _ = writeln!(s, "{:.2} {cy:.2} m {:.2} {cy:.2} l S", cx - arm, cx + arm);
+        let _ = writeln!(s, "{cx:.2} {:.2} m {cx:.2} {:.2} l S", cy - arm, cy + arm);
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} {:.2} {:.2} re S",
+            cx - box_r,
+            cy - box_r,
+            box_r * 2.0,
+            box_r * 2.0
+        );
+    }
+}
+
+fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
+    let mut s = String::new();
+    // Soft warm header banner
+    let _ = writeln!(s, "0.95 0.93 0.88 rg");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} {:.2} {:.2} re f",
+        10.0 * MM_TO_PT,
+        (h_mm - 24.0) * MM_TO_PT,
+        (w_mm - 20.0) * MM_TO_PT,
+        14.0 * MM_TO_PT
+    );
+    let _ = writeln!(
+        s,
+        "0.12 0.14 0.18 rg BT /F2 13 Tf {:.2} {:.2} Td (PopCraft - Bauanleitung: {}) Tj ET",
+        14.0 * MM_TO_PT,
+        (h_mm - 18.5) * MM_TO_PT,
+        pdf_escape(&doc.title)
+    );
+    let _ = writeln!(
+        s,
+        "0.35 0.38 0.42 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        14.0 * MM_TO_PT,
+        (h_mm - 22.8) * MM_TO_PT,
+        pdf_escape("Seite 4 von 4 | 180°-Klappkarte zum Ausschneiden, Rillen, Falzen und Kleben")
+    );
+
+    // Left column: 6 numbered assembly steps
+    let left_x = 14.0_f64;
+    let mut cur_y = h_mm - 34.0;
+    let _ = writeln!(
+        s,
+        "0.15 0.25 0.45 rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        left_x * MM_TO_PT,
+        cur_y * MM_TO_PT,
+        pdf_escape("Schritt-für-Schritt-Zusammenbau")
+    );
+    cur_y -= 8.0;
+
+    let steps = [
+        (
+            "1. Drucken & Massstab prüfen",
+            "Seite 1 (Grundkarte) und Seite 2 (Teile) im Massstab 100% (ohne Seitenanpassung) auf",
+            "200-250 g/m² Karton drucken. Optional Seite 3 als Duplex-Rückseite auf Seite 2 drucken.",
+        ),
+        (
+            "2. Alle Falzlinien vorrillen",
+            "Vor dem Ausschneiden alle roten (Bergfalz) und blauen (Talfalz) Linien mit Lineal und",
+            "Falzbein (oder leerem Kugelschreiber) leicht anrillen - so knickt der Karton sauber.",
+        ),
+        (
+            "3. Konturen, Fenster & Klapptür schneiden",
+            "Alle schwarzen Linien ausschneiden (Dach + Kamin entlang der Kontur). Fenster-Innenflächen",
+            "mit Bastelmesser austrennen; bei der Haustür die linke rote Falzlinie NICHT durchschneiden.",
+        ),
+        (
+            "4. Hauskörper & Dach vorfalten",
+            "Streifen [1L | WAND L | DACH L | DACH R | WAND R | 1R]: 1L/1R als Talfalz nach aussen,",
+            "Traufen (BERG) und Dachfirst (FIRST) als Bergfalz sauber vorfalten.",
+        ),
+        (
+            "5. Giebel & Innenraum einkleben",
+            "FRONT, RÜCK und INNENRAUM in der Mitte (BERG) falten. Laschen FL/FR vorne, RL/RR hinten",
+            "und IL/IR mittig von innen sauber an WAND L und WAND R kleben.",
+        ),
+        (
+            "6. Auf Grundkarte kleben & Klapp-Test",
+            "Grundkarte entlang der blauen Mittelfalz falten. Laschen 1L und 1R auf die markierten",
+            "Felder 1L / 1R der Grundkarte kleben, kurz trocknen lassen und langsam auf 0°-180° testen.",
+        ),
+    ];
+
+    for (heading, line1, line2) in steps {
+        let _ = writeln!(
+            s,
+            "0.12 0.14 0.18 rg BT /F2 9 Tf {:.2} {:.2} Td ({}) Tj ET",
+            left_x * MM_TO_PT,
+            cur_y * MM_TO_PT,
+            pdf_escape(heading)
+        );
+        cur_y -= 4.4;
+        let _ = writeln!(
+            s,
+            "0.25 0.27 0.30 rg BT /F1 8 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (left_x + 3.0) * MM_TO_PT,
+            cur_y * MM_TO_PT,
+            pdf_escape(line1)
+        );
+        cur_y -= 3.9;
+        let _ = writeln!(
+            s,
+            "0.25 0.27 0.30 rg BT /F1 8 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (left_x + 3.0) * MM_TO_PT,
+            cur_y * MM_TO_PT,
+            pdf_escape(line2)
+        );
+        cur_y -= 7.2;
+    }
+
+    // Right column: Legend box + Cross-section schematic + Parts list
+    let rx = 166.0_f64;
+    let rw = 117.0_f64;
+
+    // Box 1: Line & Fold Legend
+    let ly_top = h_mm - 32.0;
+    let _ = writeln!(s, "0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} {:.2} {:.2} re B",
+        rx * MM_TO_PT,
+        (ly_top - 36.0) * MM_TO_PT,
+        rw * MM_TO_PT,
+        36.0 * MM_TO_PT
+    );
+    let _ = writeln!(
+        s,
+        "0.15 0.25 0.45 rg BT /F2 9.5 Tf {:.2} {:.2} Td (Linien- & Falz-Legende) Tj ET",
+        (rx + 4.0) * MM_TO_PT,
+        (ly_top - 6.0) * MM_TO_PT
+    );
+    // Sample lines
+    let legend_rows = [
+        ("0.08 0.08 0.08 RG 1.1 w [] 0 d", "Schnittlinie (durchschneiden)"),
+        ("0.86 0.15 0.15 RG 1.1 w [6 3] 0 d", "Bergfalz (nach aussen knicken)"),
+        ("0.15 0.38 0.92 RG 1.1 w [6 2.5 1.5 2.5] 0 d", "Talfalz (nach innen knicken)"),
+        ("0.45 0.32 0.12 RG 0.9 w [3 2] 0 d", "Klebeziel auf Grundkarte (1L / 1R)"),
+    ];
+    for (idx, (style, desc)) in legend_rows.iter().enumerate() {
+        let y_row = ly_top - 13.0 - (idx as f64) * 6.2;
+        let _ = writeln!(s, "{style}");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            (rx + 4.0) * MM_TO_PT,
+            (y_row + 1.0) * MM_TO_PT,
+            (rx + 26.0) * MM_TO_PT,
+            (y_row + 1.0) * MM_TO_PT
+        );
+        let _ = writeln!(
+            s,
+            "0.2 0.2 0.2 rg BT /F1 8 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (rx + 29.0) * MM_TO_PT,
+            y_row * MM_TO_PT,
+            pdf_escape(desc)
+        );
+    }
+
+    // Box 2: Vector Cross-Section Schematic of 3D Gable House
+    let sy_top = ly_top - 42.0;
+    let sh = 54.0;
+    let _ = writeln!(s, "0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} {:.2} {:.2} re B",
+        rx * MM_TO_PT,
+        (sy_top - sh) * MM_TO_PT,
+        rw * MM_TO_PT,
+        sh * MM_TO_PT
+    );
+    let _ = writeln!(
+        s,
+        "0.15 0.25 0.45 rg BT /F2 9.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        (rx + 4.0) * MM_TO_PT,
+        (sy_top - 6.0) * MM_TO_PT,
+        pdf_escape("Aufbau-Schema: Querschnitt bei 180°")
+    );
+    let base_y = sy_top - 44.0;
+    let mid_x = rx + rw * 0.5;
+    // Base card line
+    let _ = writeln!(s, "0.35 0.52 0.28 RG 1.8 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        (rx + 12.0) * MM_TO_PT,
+        base_y * MM_TO_PT,
+        (rx + rw - 12.0) * MM_TO_PT,
+        base_y * MM_TO_PT
+    );
+    // House walls + sloped roof
+    let _ = writeln!(s, "0.80 0.18 0.16 RG 1.5 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l S",
+        (mid_x - 30.0) * MM_TO_PT,
+        base_y * MM_TO_PT,
+        (mid_x - 22.0) * MM_TO_PT,
+        base_y * MM_TO_PT,
+        (mid_x - 22.0) * MM_TO_PT,
+        (base_y + 18.0) * MM_TO_PT,
+        mid_x * MM_TO_PT,
+        (base_y + 33.0) * MM_TO_PT,
+        (mid_x + 22.0) * MM_TO_PT,
+        (base_y + 18.0) * MM_TO_PT,
+        (mid_x + 22.0) * MM_TO_PT,
+        base_y * MM_TO_PT
+    );
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        (mid_x + 22.0) * MM_TO_PT,
+        base_y * MM_TO_PT,
+        (mid_x + 30.0) * MM_TO_PT,
+        base_y * MM_TO_PT
+    );
+    // Center spine valley fold marker
+    let _ = writeln!(s, "0.15 0.38 0.92 RG 0.8 w [4 2 1 2] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} m {:.2} {:.2} l S",
+        mid_x * MM_TO_PT,
+        (base_y - 4.0) * MM_TO_PT,
+        mid_x * MM_TO_PT,
+        (base_y + 35.0) * MM_TO_PT
+    );
+    // Schematic labels
+    let labels = [
+        (mid_x - 28.0, base_y - 4.0, "1L"),
+        (mid_x + 25.0, base_y - 4.0, "1R"),
+        (mid_x - 36.0, base_y + 9.0, "WAND L"),
+        (mid_x + 24.0, base_y + 9.0, "WAND R"),
+        (mid_x - 22.0, base_y + 27.0, "DACH L"),
+        (mid_x + 11.0, base_y + 27.0, "DACH R"),
+        (mid_x - 5.0, base_y + 35.5, "FIRST"),
+        (mid_x - 10.0, base_y + 6.0, "INNENRAUM"),
+    ];
+    for (lx, ly, txt) in labels {
+        let _ = writeln!(
+            s,
+            "0.15 0.15 0.15 rg BT /F1 6.8 Tf {:.2} {:.2} Td ({}) Tj ET",
+            lx * MM_TO_PT,
+            ly * MM_TO_PT,
+            pdf_escape(txt)
+        );
+    }
+
+    // Box 3: Parts List & Tools
+    let py_top = sy_top - sh - 6.0;
+    let ph = (py_top - 14.0).max(34.0);
+    let _ = writeln!(s, "0.97 0.97 0.96 rg 0.78 0.78 0.76 RG 0.6 w [] 0 d");
+    let _ = writeln!(
+        s,
+        "{:.2} {:.2} {:.2} {:.2} re B",
+        rx * MM_TO_PT,
+        (py_top - ph) * MM_TO_PT,
+        rw * MM_TO_PT,
+        ph * MM_TO_PT
+    );
+    let _ = writeln!(
+        s,
+        "0.15 0.25 0.45 rg BT /F2 9.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+        (rx + 4.0) * MM_TO_PT,
+        (py_top - 6.0) * MM_TO_PT,
+        pdf_escape("Stückliste & Material")
+    );
+    let mut item_y = py_top - 12.0;
+    let _ = writeln!(
+        s,
+        "0.2 0.2 0.2 rg BT /F1 7.8 Tf {:.2} {:.2} Td (Grundkarte: {:.0} x {:.0} mm [aufgeklappt], Klebelaschen: {:.0} mm) Tj ET",
+        (rx + 4.0) * MM_TO_PT,
+        item_y * MM_TO_PT,
+        doc.card.spread_width_mm(),
+        doc.card.page_height_mm,
+        doc.card.glue_tab_width_mm
+    );
+    item_y -= 4.5;
+    for m in doc.mechanisms.iter().take(6) {
+        let _ = writeln!(
+            s,
+            "0.2 0.2 0.2 rg BT /F1 7.8 Tf {:.2} {:.2} Td (- #{}: {}) Tj ET",
+            (rx + 4.0) * MM_TO_PT,
+            item_y * MM_TO_PT,
+            m.id.0,
+            pdf_escape(&m.name)
+        );
+        item_y -= 4.2;
+    }
+    let _ = writeln!(
+        s,
+        "0.32 0.34 0.38 rg BT /F1 7.5 Tf {:.2} {:.2} Td (Werkzeug: Bastelmesser/Schere, Lineal, Falzbein, Weissleim) Tj ET",
+        (rx + 4.0) * MM_TO_PT,
+        (py_top - ph + 4.0) * MM_TO_PT
+    );
+
+    s
+}
+
+fn build_multi_page_pdf(
+    pages: &[(f64, f64, &str)],
     images: &[(String, String, u32, u32, Vec<u8>)],
 ) -> Vec<u8> {
     let mut pdf = Vec::new();
@@ -545,50 +951,67 @@ fn build_two_page_pdf(
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
     };
 
-    // Image object IDs start at 8
+    // Object layout:
+    //   1 = Catalog
+    //   2 = Pages
+    //   3 = Font /F1 (Helvetica)
+    //   4 = Font /F2 (Helvetica-Bold)
+    //   5 .. 5 + n_pages - 1 = Page objects
+    //   5 + n_pages .. 5 + 2*n_pages - 1 = Content streams
+    //   5 + 2*n_pages .. = Image XObjects
+    let n_pages = pages.len();
+    let first_page_id = 5usize;
+    let first_content_id = first_page_id + n_pages;
+    let first_image_id = first_content_id + n_pages;
+
     let mut xobj_dict = String::new();
     for (idx, (_, key, _, _, _)) in images.iter().enumerate() {
-        let _ = write!(xobj_dict, "/{key} {} 0 R ", 8 + idx);
+        let _ = write!(xobj_dict, "/{key} {} 0 R ", first_image_id + idx);
     }
     let page_res = if xobj_dict.is_empty() {
-        "<< /Font << /F1 5 0 R >> >>".to_string()
+        "<< /Font << /F1 3 0 R /F2 4 0 R >> >>".to_string()
     } else {
-        format!("<< /Font << /F1 5 0 R >> /XObject << {xobj_dict}>> >>")
+        format!("<< /Font << /F1 3 0 R /F2 4 0 R >> /XObject << {xobj_dict}>> >>")
     };
 
+    let kids: Vec<String> = (0..n_pages)
+        .map(|i| format!("{} 0 R", first_page_id + i))
+        .collect();
+
     push_obj(&mut pdf, &mut offsets, "<< /Type /Catalog /Pages 2 0 R >>");
-    push_obj(&mut pdf, &mut offsets, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
     push_obj(
         &mut pdf,
         &mut offsets,
-        &format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h1_pt:.2}] /Resources {page_res} /Contents 6 0 R >>"
-        ),
-    );
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        &format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h2_pt:.2}] /Resources {page_res} /Contents 7 0 R >>"
-        ),
+        &format!("<< /Type /Pages /Kids [{}] /Count {n_pages} >>", kids.join(" ")),
     );
     push_obj(
         &mut pdf,
         &mut offsets,
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     );
-    push_stream(
+    push_obj(
         &mut pdf,
         &mut offsets,
-        &format!("<< /Length {} >>", content1.len()),
-        content1.as_bytes(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
     );
-    push_stream(
-        &mut pdf,
-        &mut offsets,
-        &format!("<< /Length {} >>", content2.len()),
-        content2.as_bytes(),
-    );
+    for (i, &(w_pt, h_pt, _)) in pages.iter().enumerate() {
+        let cid = first_content_id + i;
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h_pt:.2}] /Resources {page_res} /Contents {cid} 0 R >>"
+            ),
+        );
+    }
+    for &(_, _, content) in pages {
+        push_stream(
+            &mut pdf,
+            &mut offsets,
+            &format!("<< /Length {} >>", content.len()),
+            content.as_bytes(),
+        );
+    }
     for (_, _, iw, ih, comp) in images {
         let hdr = format!(
             "<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>",
@@ -658,7 +1081,8 @@ mod tests {
         let bytes = export_pdf_bytes(&doc);
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.starts_with("%PDF-1.4\n"));
-        assert!(text.contains("/Count 2"));
+        assert!(text.contains("/Count 4"));
+        assert!(text.contains("Bauanleitung"));
         assert!(text.contains("%%EOF"));
     }
 
