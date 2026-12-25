@@ -273,11 +273,17 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
     let mut pdf_images: Vec<(String, String, u32, u32, Vec<u8>)> = Vec::new();
     for tex in &doc.textures {
         if let Ok(png_bytes) = image_codec::base64_decode(&tex.png_base64)
-            && let Ok(img) = image_codec::decode_image_bytes(&png_bytes)
+            && let Ok(mut img) = image_codec::decode_image_bytes(&png_bytes)
         {
             let key = format!("Im{}", pdf_images.len());
             let bleed_px = if doc.contour_for(&tex.slot).is_some() { 10 } else { 0 };
-            let rgb = img.to_rgb_on_white_with_bleed(bleed_px);
+            if bleed_px > 0 {
+                img.dilate_bleed(bleed_px);
+            }
+            if !doc.cutouts_for(&tex.slot).is_empty() {
+                punch_cutout_windows(&mut img, &doc.cutouts, &tex.slot);
+            }
+            let rgb = img.to_rgb_on_white();
             let comp = deflate::zlib_compress(&rgb);
             pdf_images.push((tex.slot.clone(), key, img.width, img.height, comp));
         }
