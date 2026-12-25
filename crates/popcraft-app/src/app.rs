@@ -757,6 +757,8 @@ impl PopCraftApp {
                     Color32::from_rgb(30, 41, 59)
                 },
             );
+            // Light paper backing behind cut piece so transparent texture regions read like cardstock
+            painter.rect_filled(piece_rect, 1.5, Color32::from_rgb(248, 245, 236));
             if let Some(ref slot) = pp.piece.texture_slot
                 && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
                 && let Some(tex) = self.gpu_textures.get(slot)
@@ -772,53 +774,104 @@ impl PopCraftApp {
                     Color32::WHITE,
                 );
             }
-            for (slot, (tx, ty, tw, th)) in &pp.piece.extra_textures {
-                if let Some(tex) = self.gpu_textures.get(slot) {
-                    let img_rect = Rect::from_min_max(
-                        to_screen(ox + tx, oy + ty),
-                        to_screen(ox + tx + tw, oy + ty + th),
-                    );
-                    painter.image(
-                        tex.id(),
-                        img_rect,
-                        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
+            for tp in &pp.piece.extra_textures {
+                if let Some(tex) = self.gpu_textures.get(&tp.slot) {
+                    let tl = to_screen(ox + tp.x, oy + tp.y);
+                    let tr = to_screen(ox + tp.x + tp.w, oy + tp.y);
+                    let br = to_screen(ox + tp.x + tp.w, oy + tp.y + tp.h);
+                    let bl = to_screen(ox + tp.x, oy + tp.y + tp.h);
+                    let uvs = match tp.rot_quarters % 4 {
+                        1 => [
+                            Pos2::new(0.0, 1.0),
+                            Pos2::new(0.0, 0.0),
+                            Pos2::new(1.0, 0.0),
+                            Pos2::new(1.0, 1.0),
+                        ],
+                        2 => [
+                            Pos2::new(1.0, 1.0),
+                            Pos2::new(0.0, 1.0),
+                            Pos2::new(0.0, 0.0),
+                            Pos2::new(1.0, 0.0),
+                        ],
+                        3 => [
+                            Pos2::new(1.0, 0.0),
+                            Pos2::new(1.0, 1.0),
+                            Pos2::new(0.0, 1.0),
+                            Pos2::new(0.0, 0.0),
+                        ],
+                        _ => [
+                            Pos2::new(0.0, 0.0),
+                            Pos2::new(1.0, 0.0),
+                            Pos2::new(1.0, 1.0),
+                            Pos2::new(0.0, 1.0),
+                        ],
+                    };
+                    let mut mesh = egui::Mesh::with_texture(tex.id());
+                    let pts = [tl, tr, br, bl];
+                    for i in 0..4 {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: pts[i],
+                            uv: uvs[i],
+                            color: Color32::WHITE,
+                        });
+                    }
+                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                    painter.add(egui::Shape::mesh(mesh));
                 }
             }
             for seg in &pp.piece.segments {
-                let stroke = match seg.kind {
-                    LineKind::Cut => Stroke::new(
-                        1.2,
-                        if self.dark_mode {
-                            Color32::from_rgb(226, 232, 240)
-                        } else {
-                            Color32::from_rgb(17, 24, 39)
-                        },
-                    ),
-                    LineKind::Mountain => Stroke::new(1.1, Color32::from_rgb(220, 38, 38)),
-                    LineKind::Valley => Stroke::new(1.1, Color32::from_rgb(37, 99, 235)),
-                    LineKind::GlueArea => continue,
-                };
-                painter.line_segment(
-                    [
-                        to_screen(ox + seg.a.x, oy + seg.a.y),
-                        to_screen(ox + seg.b.x, oy + seg.b.y),
-                    ],
-                    stroke,
-                );
+                let p0 = to_screen(ox + seg.a.x, oy + seg.a.y);
+                let p1 = to_screen(ox + seg.b.x, oy + seg.b.y);
+                match seg.kind {
+                    LineKind::Cut => {
+                        painter.line_segment([p0, p1], Stroke::new(1.4, Color32::from_rgb(17, 24, 39)));
+                    }
+                    LineKind::Mountain => {
+                        draw_dashed_segment(
+                            &painter,
+                            p0,
+                            p1,
+                            &[7.0, 4.0],
+                            Stroke::new(2.2, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
+                        );
+                        draw_dashed_segment(
+                            &painter,
+                            p0,
+                            p1,
+                            &[7.0, 4.0],
+                            Stroke::new(1.5, Color32::from_rgb(220, 38, 38)),
+                        );
+                    }
+                    LineKind::Valley => {
+                        draw_dashed_segment(
+                            &painter,
+                            p0,
+                            p1,
+                            &[7.0, 3.0, 2.0, 3.0],
+                            Stroke::new(2.2, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
+                        );
+                        draw_dashed_segment(
+                            &painter,
+                            p0,
+                            p1,
+                            &[7.0, 3.0, 2.0, 3.0],
+                            Stroke::new(1.5, Color32::from_rgb(37, 99, 235)),
+                        );
+                    }
+                    LineKind::GlueArea => {}
+                }
             }
             for (pos, text) in &pp.piece.annotations {
+                let p = to_screen(ox + pos.x, oy + pos.y);
+                let pill_w = (text.len() as f32 * 5.6).max(16.0) + 6.0;
+                let pill = Rect::from_center_size(p, EguiVec2::new(pill_w, 13.0));
+                painter.rect_filled(pill, 2.5, Color32::from_rgba_unmultiplied(255, 252, 244, 225));
                 painter.text(
-                    to_screen(ox + pos.x, oy + pos.y),
+                    p,
                     Align2::CENTER_CENTER,
                     text,
-                    FontId::proportional(9.5),
-                    if self.dark_mode {
-                        Color32::from_rgb(203, 213, 225)
-                    } else {
-                        Color32::from_rgb(40, 40, 40)
-                    },
+                    FontId::proportional(9.0),
+                    Color32::from_rgb(24, 24, 27),
                 );
             }
             for gt in &pp.piece.embedded_targets {
@@ -875,6 +928,53 @@ impl PopCraftApp {
             FontId::proportional(14.0),
             text_col,
         );
+        // Bottom legend bar for fold & glue conventions
+        let legend_rect = Rect::from_min_max(
+            Pos2::new(rect.min.x + 8.0, rect.max.y - 24.0),
+            Pos2::new(rect.max.x - 8.0, rect.max.y - 6.0),
+        );
+        painter.rect_filled(
+            legend_rect,
+            3.0,
+            if self.dark_mode {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 220)
+            } else {
+                Color32::from_rgba_unmultiplied(241, 245, 249, 230)
+            },
+        );
+        painter.text(
+            legend_rect.left_center() + egui::vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            "━ Schnitt  |  - - Bergfalz (rot)  |  -·- Talfalz (blau)  |  1L/1R: Grundkarte  |  FL/FR/RL/RR: Giebel an Wand",
+            FontId::proportional(10.5),
+            text_col,
+        );
+    }
+}
+
+fn draw_dashed_segment(
+    painter: &egui::Painter,
+    a: Pos2,
+    b: Pos2,
+    pattern: &[f32],
+    stroke: Stroke,
+) {
+    let delta = b - a;
+    let total_len = delta.length();
+    if total_len < 0.5 || pattern.is_empty() {
+        return;
+    }
+    let dir = delta / total_len;
+    let mut dist = 0.0_f32;
+    let mut idx = 0usize;
+    while dist < total_len {
+        let seg_len = pattern[idx % pattern.len()].max(0.5);
+        let next = (dist + seg_len).min(total_len);
+        if idx % 2 == 0 {
+            painter.line_segment([a + dir * dist, a + dir * next], stroke);
+        }
+        dist = next;
+        idx += 1;
     }
 }
 
