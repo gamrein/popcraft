@@ -1,0 +1,501 @@
+//! Universal 3D-to-Pop-Up generator (`auto_popup`).
+//!
+//! Converts any loaded [`TexturedModel`] (`.obj`, `.glb`, or `.zip`) into a valid,
+//! flat-folding 180° PopCraft [`Document`] using either:
+//! - **Depth-Slicing (`DepthSlices`)**: 2..=5 parallel [`MechanismKind::FloatingPlane`] layers
+//!   with exact alpha silhouettes (works for *any* 3D object: animals, trees, castles, characters).
+//! - **3D Gable House (`GableHouse`)**: automatic eaves/roof proportion analysis + 6 baked faces
+//!   + interior backdrop wall.
+//! - **Auto**: heuristic selection based on the 3D model's vertical width profile.
+
+use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, SilhouetteKind};
+
+use crate::contour::extract_alpha_contour;
+use crate::image_codec::{base64_encode, encode_png};
+use crate::popup_baker::{
+    OrthoView, TexturedModel, bake_cozy_interior_texture, bake_garden_spread_texture,
+    render_ortho_depth_slice, render_ortho_view,
+};
+use crate::texture::TextureImage;
+
+/// Pop-Up generation archetype.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoPopupMode {
+    /// Automatic depth-slicing into `layers` (`2..=5`) parallel die-cut layers.
+    DepthSlices { layers: usize },
+    /// 3D flat-folding GableHouse with automatic wall/roof proportion analysis.
+    GableHouse,
+    /// Heuristic auto-selection between `GableHouse` and `DepthSlices`.
+    Auto,
+}
+
+/// Base card spread background style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseCardStyle {
+    /// Orthographic top-down view rendered from the 3D model onto warm paper.
+    ModelTopDown,
+    /// Illustrated storybook meadow with cobblestone path.
+    StorybookMeadow,
+    /// Clean neutral cardstock without base texture.
+    NeutralPaper,
+}
+
+/// Options controlling universal 3D-to-Pop-Up generation.
+#[derive(Debug, Clone)]
+pub struct AutoPopupOptions {
+    pub title: String,
+    pub mode: AutoPopupMode,
+    pub base_style: BaseCardStyle,
+    pub card: CardSpec,
+    /// Quarter-turns around vertical Y axis (`0..=3`) to orient the model's front toward `+Z`.
+    pub yaw_quarters: u8,
+    /// Convert Z-up models (e.g. raw Blender exports) to Y-up before baking.
+    pub swap_y_z: bool,
+    /// Douglas-Peucker contour simplification tolerance in pixels.
+    pub contour_epsilon_px: f64,
+}
+
+impl Default for AutoPopupOptions {
+    fn default() -> Self {
+        Self {
+            title: "PopCraft 3D Pop-Up".to_string(),
+            mode: AutoPopupMode::Auto,
+            base_style: BaseCardStyle::ModelTopDown,
+            card: CardSpec::default(),
+            yaw_quarters: 0,
+            swap_y_z: false,
+            contour_epsilon_px: 2.2,
+        }
+    }
+}
+
+/// Result summary returned alongside the generated [`Document`].
+#[derive(Debug, Clone)]
+pub struct AutoPopupResult {
+    pub doc: Document,
+    pub chosen_mode: AutoPopupMode,
+    pub layer_count: usize,
+}
+
+/// Generates a complete, flat-folding 180° PopCraft [`Document`] from any [`TexturedModel`].
+pub fn generate_popup_from_model(
+    source_model: &TexturedModel,
+    opts: &AutoPopupOptions,
+) -> AutoPopupResult {
+    let mut model = source_model.clone();
+    if opts.swap_y_z {
+        model.swap_y_z();
+    }
+    if !opts.yaw_quarters.is_multiple_of(4) {
+        model.rotate_y_90(opts.yaw_quarters);
+    }
+
+    let resolved_mode = match opts.mode {
+        AutoPopupMode::Auto => {
+            if looks_like_gable_house(&model) {
+                AutoPopupMode::GableHouse
+            } else {
+                AutoPopupMode::DepthSlices { layers: 3 }
+            }
+        }
+        other => other,
+    };
+
+    match resolved_mode {
+        AutoPopupMode::GableHouse => generate_gable_house_popup(&model, opts),
+        AutoPopupMode::DepthSlices { layers } => {
+            generate_depth_slices_popup(&model, opts, layers.clamp(2, 5))
+        }
+        AutoPopupMode::Auto => unreachable!(),
+    }
+}
+
+/// Heuristic: checks whether the mesh has a building-like lower wall band that tapers cleanly
+/// into a central roof ridge in the upper half.
+fn looks_like_gable_house(model: &TexturedModel) -> bool {
+    let sz = model.size();
+    if sz.x < 1e-4 || sz.y < 1e-4 || sz.z < 1e-4 {
+        return false;
+    }
+    // Houses are roughly compact in X/Y/Z (not ultra-flat or ultra-wide like crabs/ships)
+    let aspect_xy = sz.x / sz.y;
+    if !(0.65..=1.65).contains(&aspect_xy) {
+        return false;
+    }
+    let profile = horizontal_width_profile(model, 10);
+    let lower_w = (profile[2] + profile[3] + profile[4]) / 3.0;
+    let upper_w = profile[8];
+    let top_w = profile[9];
+    lower_w > 0.35 && upper_w < lower_w * 0.72 && top_w < lower_w * 0.45
+}
+
+/// Samples normalized X-width (`0..=1`) across `bins` vertical Y-bands from bottom (0) to top (`bins-1`).
+fn horizontal_width_profile(model: &TexturedModel, bins: usize) -> Vec<f64> {
+    let sz = model.size();
+    let span_x = sz.x.max(1e-6);
+    let span_y = sz.y.max(1e-6);
+    let mut min_xs = vec![f64::INFINITY; bins];
+    let mut max_xs = vec![f64::NEG_INFINITY; bins];
+    for tri in &model.tris {
+        for &v in &tri.verts {
+            let fy = ((v.y - model.min.y) / span_y).clamp(0.0, 0.9999);
+            let b = (fy * (bins as f64)) as usize;
+            min_xs[b] = min_xs[b].min(v.x);
+            max_xs[b] = max_xs[b].max(v.x);
+        }
+    }
+    (0..bins)
+        .map(|b| {
+            if max_xs[b] > min_xs[b] {
+                ((max_xs[b] - min_xs[b]) / span_x).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+fn generate_depth_slices_popup(
+    model: &TexturedModel,
+    opts: &AutoPopupOptions,
+    layers: usize,
+) -> AutoPopupResult {
+    let card = &opts.card;
+    let mut doc = Document::new(&opts.title, card.clone());
+
+    let sz = model.size();
+    let aspect_xy = (sz.x / sz.y.max(1e-6)).clamp(0.35, 3.0);
+
+    // Guarantee every layer fits cleanly inside the folded card (width*0.5 + depth <= page_w - 6)
+    let max_depth = 34.0_f64.min(card.page_width_mm * 0.25);
+    let max_w = (card.page_width_mm - max_depth - 8.0) * 2.0;
+    let max_h = card.page_height_mm - 56.0;
+
+    let (plane_w, plane_h) = if max_w / aspect_xy <= max_h {
+        (max_w.min(126.0), (max_w.min(126.0)) / aspect_xy)
+    } else {
+        ((max_h * aspect_xy).min(126.0), max_h)
+    };
+
+    let y_front = ((card.page_height_mm - plane_h) * 0.35).clamp(24.0, 62.0);
+    let y_span = (card.page_height_mm - plane_h - y_front - 14.0).clamp(18.0, 52.0);
+
+    // Render each depth slice from back (index 0) to front (index layers-1)
+    let tex_w = 460u32;
+    let tex_h = ((f64::from(tex_w) / aspect_xy).round() as u32).clamp(220, 460);
+    let overlap = 0.04_f64;
+
+    let mut created_layers = 0usize;
+    let palette = [
+        Rgb::new(196, 112, 92),
+        Rgb::new(124, 162, 198),
+        Rgb::new(136, 178, 134),
+        Rgb::new(224, 178, 108),
+        Rgb::new(168, 132, 186),
+    ];
+
+    for i in 0..layers {
+        // i = 0 is farthest back (depth_frac 0..1/N), i = layers-1 is closest front
+        let d0 = ((i as f64) / (layers as f64) - overlap).clamp(0.0, 1.0);
+        let d1 = (((i + 1) as f64) / (layers as f64) + overlap).clamp(0.0, 1.0);
+        let slice_img = render_ortho_depth_slice(
+            model,
+            OrthoView::FrontPosZ,
+            tex_w,
+            tex_h,
+            0.03,
+            0,
+            (d0, d1),
+        );
+
+        let opaque_count = slice_img
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 24)
+            .count();
+        if opaque_count < 60 {
+            continue;
+        }
+
+        let contour = extract_alpha_contour(&slice_img, 24, opts.contour_epsilon_px);
+        let slot = format!("slice_{}", created_layers + 1);
+        doc.set_texture(&slot, encode_b64(&slice_img));
+        if contour.len() >= 4 {
+            doc.set_contour(&slot, contour);
+        }
+
+        // Back slice sits higher on card (larger y_origin), front slice sits lower (smaller y_origin)
+        let t = if layers <= 1 {
+            0.5
+        } else {
+            1.0 - (i as f64) / ((layers - 1) as f64)
+        };
+        let y_origin = y_front + t * y_span;
+        let depth = 12.0 + (1.0 - t) * (max_depth - 12.0);
+
+        let layer_name = match (i, layers) {
+            (0, _) => format!("Ebene {} (Hinten)", created_layers + 1),
+            (idx, n) if idx + 1 == n => format!("Ebene {} (Vorne)", created_layers + 1),
+            _ => format!("Ebene {} (Mitte)", created_layers + 1),
+        };
+        let mid = doc.add_mechanism(
+            layer_name,
+            palette[created_layers % palette.len()],
+            MechanismKind::FloatingPlane {
+                y_origin,
+                width: plane_w,
+                height: plane_h,
+                depth,
+                silhouette: SilhouetteKind::Rect,
+            },
+        );
+        doc.set_mechanism_texture(mid, slot);
+        created_layers += 1;
+    }
+
+    // Apply chosen base card style
+    apply_base_card_style(
+        &mut doc,
+        model,
+        opts.base_style,
+        plane_w * 0.7,
+        y_front,
+        y_front + y_span,
+    );
+
+    AutoPopupResult {
+        doc,
+        chosen_mode: AutoPopupMode::DepthSlices {
+            layers: created_layers,
+        },
+        layer_count: created_layers,
+    }
+}
+
+fn generate_gable_house_popup(
+    model: &TexturedModel,
+    opts: &AutoPopupOptions,
+) -> AutoPopupResult {
+    let card = &opts.card;
+    let mut doc = Document::new(&opts.title, card.clone());
+
+    // Measure wall-to-roof transition automatically from the vertical width profile
+    let profile = horizontal_width_profile(model, 16);
+    let max_lower = profile[1..7]
+        .iter()
+        .copied()
+        .fold(0.1_f64, f64::max);
+    let mut eave_bin = 8usize;
+    for (b, &w) in profile.iter().enumerate().skip(4) {
+        if w < max_lower * 0.82 {
+            eave_bin = b;
+            break;
+        }
+    }
+    let wall_frac = (eave_bin as f64 / 16.0).clamp(0.38, 0.60);
+    let eave_v = (1.0 - wall_frac).clamp(0.40, 0.62);
+
+    let sz = model.size();
+    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.65, 1.35);
+    let height_ratio = (sz.y / sz.x.max(1e-6)).clamp(0.75, 1.40);
+
+    // Scale house to fit cleanly inside folded card: half_w + wall_h + hypot(half_w, roof_h) <= page_w - 14
+    let mut width = 68.0_f64;
+    let mut total_h = (width * height_ratio).clamp(54.0, 82.0);
+    let mut wall_height = total_h * wall_frac;
+    let mut roof_height = total_h - wall_height;
+    let closed_reach = width * 0.5 + wall_height + (width * 0.5).hypot(roof_height);
+    let limit = card.page_width_mm - 14.0;
+    if closed_reach > limit {
+        let s = limit / closed_reach;
+        width *= s;
+        total_h *= s;
+        wall_height = total_h * wall_frac;
+        roof_height = total_h - wall_height;
+    }
+    let house_len = (width * depth_ratio).clamp(44.0, card.page_height_mm - width * 0.5 - 32.0);
+    let y_min = ((card.page_height_mm - house_len) * 0.48).max(24.0);
+    let y_max = y_min + house_len;
+
+    let render_tight = |view: OrthoView, w: u32, h: u32, u0: f64, v0: f64, u1: f64, v1: f64| {
+        render_ortho_view(model, view, w, h, 0.01, 0)
+            .crop_to_opaque_bbox(0)
+            .crop_uv(u0, v0, u1, v1)
+    };
+
+    let img_front = render_tight(OrthoView::FrontPosZ, 512, 460, 0.06, 0.00, 0.94, 0.99);
+    let img_back = render_tight(OrthoView::BackNegZ, 512, 460, 0.06, 0.00, 0.94, 0.99);
+    let img_left = render_tight(OrthoView::LeftNegX, 460, 460, 0.08, eave_v, 0.92, 0.99);
+    let img_right = render_tight(OrthoView::RightPosX, 460, 460, 0.08, eave_v, 0.92, 0.99);
+    let img_roof_l = render_tight(OrthoView::RoofLeft, 480, 460, 0.14, 0.10, 0.86, eave_v);
+    let img_roof_r = render_tight(OrthoView::RoofRight, 480, 460, 0.14, 0.10, 0.86, eave_v);
+    let img_interior = bake_cozy_interior_texture(420, 240);
+
+    let contour_front = extract_alpha_contour(&img_front, 24, opts.contour_epsilon_px);
+    let contour_back = extract_alpha_contour(&img_back, 24, opts.contour_epsilon_px);
+
+    doc.set_texture("house_front", encode_b64(&img_front));
+    doc.set_texture("house_back", encode_b64(&img_back));
+    doc.set_texture("house_left", encode_b64(&img_left));
+    doc.set_texture("house_right", encode_b64(&img_right));
+    doc.set_texture("house_roof_l", encode_b64(&img_roof_l));
+    doc.set_texture("house_roof_r", encode_b64(&img_roof_r));
+    doc.set_texture("house_interior", encode_b64(&img_interior));
+    if contour_front.len() >= 4 {
+        doc.set_contour("house_front", contour_front);
+    }
+    if contour_back.len() >= 4 {
+        doc.set_contour("house_back", contour_back);
+    }
+
+    let house_id = doc.add_mechanism(
+        format!("{} (3D-Haus)", opts.title),
+        Rgb::new(236, 224, 198),
+        MechanismKind::GableHouse {
+            y_min,
+            y_max,
+            width,
+            wall_height,
+            roof_height,
+            eaves_overhang: 3.5,
+        },
+    );
+    doc.set_mechanism_texture(house_id, "house");
+
+    apply_base_card_style(&mut doc, model, opts.base_style, width, y_min, y_max);
+
+    AutoPopupResult {
+        doc,
+        chosen_mode: AutoPopupMode::GableHouse,
+        layer_count: 1,
+    }
+}
+
+fn apply_base_card_style(
+    doc: &mut Document,
+    model: &TexturedModel,
+    style: BaseCardStyle,
+    footprint_w_mm: f64,
+    y_min_mm: f64,
+    y_max_mm: f64,
+) {
+    match style {
+        BaseCardStyle::NeutralPaper => {}
+        BaseCardStyle::StorybookMeadow => {
+            let img = bake_garden_spread_texture(
+                doc.card.spread_width_mm(),
+                doc.card.page_height_mm,
+                footprint_w_mm,
+                y_min_mm,
+                y_max_mm,
+                640,
+                448,
+            );
+            doc.set_texture("base_spread", encode_b64(&img));
+            doc.set_base_texture("base_spread");
+        }
+        BaseCardStyle::ModelTopDown => {
+            // Render orthographic top-down model footprint softly blended onto warm cardstock
+            let top_raw = render_ortho_view(model, OrthoView::TopPosY, 640, 448, 0.22, 0);
+            let mut rgba = vec![255u8; (640 * 448 * 4) as usize];
+            for i in 0..(640 * 448) {
+                let idx = i * 4;
+                let a = f64::from(top_raw.rgba[idx + 3]) / 255.0 * 0.32;
+                let bg = [244.0, 240.0, 230.0];
+                rgba[idx] = (f64::from(top_raw.rgba[idx]) * a + bg[0] * (1.0 - a)).round() as u8;
+                rgba[idx + 1] =
+                    (f64::from(top_raw.rgba[idx + 1]) * a + bg[1] * (1.0 - a)).round() as u8;
+                rgba[idx + 2] =
+                    (f64::from(top_raw.rgba[idx + 2]) * a + bg[2] * (1.0 - a)).round() as u8;
+                rgba[idx + 3] = 255;
+            }
+            let img = TextureImage {
+                width: 640,
+                height: 448,
+                rgba,
+            };
+            doc.set_texture("base_spread", encode_b64(&img));
+            doc.set_base_texture("base_spread");
+        }
+    }
+}
+
+fn encode_b64(img: &TextureImage) -> String {
+    let png = encode_png(img);
+    base64_encode(&png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popup_baker::TexturedTri;
+    use popcraft_math::{Vec2, Vec3};
+
+    fn synthetic_cube_model() -> TexturedModel {
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[200, 70, 60, 255]);
+        }
+        let tex = TextureImage::new(4, 4, rgba).expect("4x4");
+        // Simple front/middle/back quads spanning Z in [-1..+1], X in [-1..+1], Y in [0..1.5]
+        let make_quad = |z: f64| {
+            let v0 = Vec3::new(-1.0, 0.0, z);
+            let v1 = Vec3::new(1.0, 0.0, z);
+            let v2 = Vec3::new(1.0, 1.5, z);
+            let v3 = Vec3::new(-1.0, 1.5, z);
+            let uv = [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ];
+            [
+                TexturedTri {
+                    verts: [v0, v1, v2],
+                    uvs: [uv[0], uv[1], uv[2]],
+                    tex_idx: 0,
+                },
+                TexturedTri {
+                    verts: [v0, v2, v3],
+                    uvs: [uv[0], uv[2], uv[3]],
+                    tex_idx: 0,
+                },
+            ]
+        };
+        let mut tris = Vec::new();
+        for z in [-0.9, 0.0, 0.9] {
+            tris.extend(make_quad(z));
+        }
+        let mut model = TexturedModel {
+            tris,
+            texture: tex,
+            extra_textures: Vec::new(),
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+        };
+        model.recompute_bounds();
+        model
+    }
+
+    #[test]
+    fn depth_slices_generates_valid_flat_folding_document() {
+        let model = synthetic_cube_model();
+        let opts = AutoPopupOptions {
+            title: "Test Cube".to_string(),
+            mode: AutoPopupMode::DepthSlices { layers: 3 },
+            base_style: BaseCardStyle::ModelTopDown,
+            ..AutoPopupOptions::default()
+        };
+        let res = generate_popup_from_model(&model, &opts);
+        assert_eq!(res.layer_count, 3);
+        assert_eq!(res.doc.mechanisms.len(), 3);
+        assert!(res.doc.base_texture_slot.is_some());
+        let issues = res.doc.validate();
+        assert!(
+            issues.is_empty(),
+            "auto depth-slice popup should validate cleanly: {issues:?}"
+        );
+    }
+}
