@@ -9,8 +9,8 @@ pub mod texture;
 pub use contour::extract_alpha_contour;
 pub use error::IoError;
 pub use popup_baker::{
-    OrthoView, TexturedModel, load_textured_obj, render_ortho_view, write_contact_sheet_png,
-    write_textured_popup_pdf,
+    OrthoView, TexturedModel, bake_garden_spread_texture, load_textured_obj, render_ortho_view,
+    write_contact_sheet_png, write_textured_popup_pdf,
 };
 pub use project::{deserialize_project, read_project, serialize_project, write_project};
 pub use texture::TextureImage;
@@ -261,7 +261,22 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
     let spine_x = ox + doc.card.page_width_mm;
     let tab_w = doc.card.glue_tab_width_mm;
 
-    // Page 1 content stream: base card + glue targets
+    // Decode any embedded PNG textures from the project for PDF /XObject embedding.
+    // Apply ~2 mm edge color bleed (10 px on ~350-450 px textures) for contoured die-cut pieces.
+    let mut pdf_images: Vec<(String, String, u32, u32, Vec<u8>)> = Vec::new();
+    for tex in &doc.textures {
+        if let Ok(png_bytes) = image_codec::base64_decode(&tex.png_base64)
+            && let Ok(img) = image_codec::decode_image_bytes(&png_bytes)
+        {
+            let key = format!("Im{}", pdf_images.len());
+            let bleed_px = if doc.contour_for(&tex.slot).is_some() { 10 } else { 0 };
+            let rgb = img.to_rgb_on_white_with_bleed(bleed_px);
+            let comp = deflate::zlib_compress(&rgb);
+            pdf_images.push((tex.slot.clone(), key, img.width, img.height, comp));
+        }
+    }
+
+    // Page 1 content stream: base card (optionally full-bleed textured) + glue targets
     let mut p1 = String::new();
     let _ = writeln!(p1, "0.98 0.97 0.94 rg");
     let _ = writeln!(
@@ -272,6 +287,18 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         spread_w * MM_TO_PT,
         spread_h * MM_TO_PT
     );
+    if let Some(ref bslot) = doc.base_texture_slot
+        && let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == bslot)
+    {
+        let _ = writeln!(
+            p1,
+            "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{key} Do Q",
+            spread_w * MM_TO_PT,
+            spread_h * MM_TO_PT,
+            ox * MM_TO_PT,
+            oy * MM_TO_PT
+        );
+    }
     let _ = writeln!(p1, "0.1 0.1 0.1 RG 0.8 w [] 0 d");
     let _ = writeln!(
         p1,
@@ -282,7 +309,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         spread_h * MM_TO_PT
     );
     // Spine valley fold
-    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.7 w [6 3 2 3] 0 d");
+    let _ = writeln!(p1, "0.15 0.35 0.85 RG 0.85 w [6 3 2 3] 0 d");
     let _ = writeln!(
         p1,
         "{:.2} {:.2} m {:.2} {:.2} l S",
@@ -296,9 +323,8 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         if m.parent.is_some() {
             continue;
         }
-        let (r, g, b) = m.color.to_pdf_rgb();
         for gt in m.glue_targets_on_spread(tab_w) {
-            let _ = writeln!(p1, "{r:.3} {g:.3} {b:.3} RG 0.6 w [3 2] 0 d");
+            let _ = writeln!(p1, "0.97 0.95 0.90 rg 0.45 0.32 0.12 RG 0.7 w [3 2] 0 d");
             for (i, pt) in gt.quad.iter().enumerate() {
                 let px = (spine_x + pt.x) * MM_TO_PT;
                 let py = (oy + pt.y) * MM_TO_PT;
@@ -308,12 +334,12 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                     let _ = write!(p1, "{px:.2} {py:.2} l ");
                 }
             }
-            let _ = writeln!(p1, "h S");
+            let _ = writeln!(p1, "h B");
             let cx = gt.quad.iter().map(|p| spine_x + p.x).sum::<f64>() * 0.25 * MM_TO_PT;
             let cy = gt.quad.iter().map(|p| oy + p.y).sum::<f64>() * 0.25 * MM_TO_PT;
             let _ = writeln!(
                 p1,
-                "0.1 0.1 0.1 rg BT /F1 7 Tf {:.2} {:.2} Td ({}) Tj ET",
+                "0.12 0.12 0.12 rg BT /F1 7.5 Tf {:.2} {:.2} Td ({}) Tj ET",
                 cx - 4.0,
                 cy - 2.5,
                 pdf_escape(&gt.label)
@@ -344,22 +370,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         4.5 * MM_TO_PT
     );
 
-    // Decode any embedded PNG textures from the project for PDF /XObject embedding
-    // Apply ~2 mm edge color bleed (10 px on ~350-450 px textures) for scissor/plotter tolerance
-    let mut pdf_images: Vec<(String, String, u32, u32, Vec<u8>)> = Vec::new();
-    for tex in &doc.textures {
-        if let Ok(png_bytes) = image_codec::base64_decode(&tex.png_base64)
-            && let Ok(img) = image_codec::decode_image_bytes(&png_bytes)
-        {
-            let key = format!("Im{}", pdf_images.len());
-            let bleed_px = if doc.contour_for(&tex.slot).is_some() { 10 } else { 0 };
-            let rgb = img.to_rgb_on_white_with_bleed(bleed_px);
-            let comp = deflate::zlib_compress(&rgb);
-            pdf_images.push((tex.slot.clone(), key, img.width, img.height, comp));
-        }
-    }
-
-    // Page 2 content stream: cut pieces (with embedded textures if present)
+    // Page 2 content stream: cut pieces (with embedded textures & tinted glue tabs)
     let packed = pack_pieces(doc, sheet_width_mm, 14.0, 10.0);
     let max_parts_bottom = packed
         .iter()
@@ -387,6 +398,21 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             pdf_escape(&pp.piece.label),
             pp.piece.id.0
         );
+        // Color-tinted glue tabs underneath textures & cut/fold lines
+        for (quad, rgb) in &pp.piece.glue_tab_fills {
+            let (r, g, b) = rgb.to_pdf_rgb();
+            let _ = write!(p2, "{r:.3} {g:.3} {b:.3} rg ");
+            for (i, pt) in quad.iter().enumerate() {
+                let px = (px_off + pt.x) * MM_TO_PT;
+                let py = (py_top - pt.y) * MM_TO_PT;
+                if i == 0 {
+                    let _ = write!(p2, "{px:.2} {py:.2} m ");
+                } else {
+                    let _ = write!(p2, "{px:.2} {py:.2} l ");
+                }
+            }
+            let _ = writeln!(p2, "h f");
+        }
         // Draw embedded texture image(s) underneath cut & fold lines
         if let Some(ref slot) = pp.piece.texture_slot
             && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
@@ -523,7 +549,7 @@ fn build_two_page_pdf(
     for (idx, (_, key, _, _, _)) in images.iter().enumerate() {
         let _ = write!(xobj_dict, "/{key} {} 0 R ", 8 + idx);
     }
-    let p2_res = if xobj_dict.is_empty() {
+    let page_res = if xobj_dict.is_empty() {
         "<< /Font << /F1 5 0 R >> >>".to_string()
     } else {
         format!("<< /Font << /F1 5 0 R >> /XObject << {xobj_dict}>> >>")
@@ -535,14 +561,14 @@ fn build_two_page_pdf(
         &mut pdf,
         &mut offsets,
         &format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h1_pt:.2}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h1_pt:.2}] /Resources {page_res} /Contents 6 0 R >>"
         ),
     );
     push_obj(
         &mut pdf,
         &mut offsets,
         &format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h2_pt:.2}] /Resources {p2_res} /Contents 7 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt:.2} {h2_pt:.2}] /Resources {page_res} /Contents 7 0 R >>"
         ),
     );
     push_obj(
