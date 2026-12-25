@@ -5,15 +5,16 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Vec2 as EguiVec2, epaint::Vertex,
 };
 use popcraft_core::{
-    Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, Rgb, Severity,
-    SilhouetteKind,
+    Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, PanelCutout, Rgb,
+    Severity, SilhouetteKind, TexturePlacement2D, placement_mm_to_uv, uv_to_placement_mm,
 };
 use popcraft_io::image_codec::{base64_decode, decode_image_bytes};
 use popcraft_io::{
     AutoPopupMode, AutoPopupOptions, BaseCardStyle, TexturedModel, generate_popup_from_model,
-    load_textured_model, pack_pieces, read_project, write_pdf, write_project, write_svg,
+    load_textured_model, pack_pieces, punch_cutout_windows, read_project, write_pdf, write_project,
+    write_svg,
 };
-use popcraft_math::Vec3;
+use popcraft_math::{Vec2 as PopVec2, Vec3};
 use popcraft_viewport::{Camera3D, build_sorted_render_polys};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,17 @@ impl Default for ImportWizardState {
     }
 }
 
+#[derive(Default)]
+struct CutoutEditorState {
+    enabled: bool,
+    selected_index: Option<usize>,
+    default_arched: bool,
+    default_hinged_left: bool,
+    drag_target: Option<(MechanismId, f64, f64, TexturePlacement2D)>,
+    drag_start_uv: Option<(f64, f64)>,
+    drag_cur_uv: Option<(f64, f64)>,
+}
+
 /// Root desktop application implementing `eframe::App` for PopCraft.
 pub struct PopCraftApp {
     engine: CommandEngine,
@@ -67,6 +79,7 @@ pub struct PopCraftApp {
     gpu_textures: HashMap<String, TextureHandle>,
     textures_dirty: bool,
     import_state: ImportWizardState,
+    cutout_editor: CutoutEditorState,
 }
 
 const PALETTE: [Rgb; 6] = [
@@ -98,6 +111,7 @@ impl PopCraftApp {
             gpu_textures: HashMap::new(),
             textures_dirty: false,
             import_state: ImportWizardState::default(),
+            cutout_editor: CutoutEditorState::default(),
         }
     }
 
@@ -108,8 +122,11 @@ impl PopCraftApp {
         self.gpu_textures.clear();
         for tex in &self.engine.doc.textures {
             if let Ok(png_bytes) = base64_decode(&tex.png_base64)
-                && let Ok(img) = decode_image_bytes(&png_bytes)
+                && let Ok(mut img) = decode_image_bytes(&png_bytes)
             {
+                if !self.engine.doc.cutouts_for(&tex.slot).is_empty() {
+                    punch_cutout_windows(&mut img, &self.engine.doc.cutouts, &tex.slot);
+                }
                 let color_img = ColorImage::from_rgba_unmultiplied(
                     [img.width as usize, img.height as usize],
                     &img.rgba,
@@ -182,6 +199,10 @@ impl PopCraftApp {
                     self.textures_dirty = true;
                     self.import_state.model = None;
                     self.import_state.show_raw_3d_model = false;
+                    self.cutout_editor.selected_index = None;
+                    self.cutout_editor.drag_target = None;
+                    self.cutout_editor.drag_start_uv = None;
+                    self.cutout_editor.drag_cur_uv = None;
                     self.status_msg = format!("Projekt geladen: {}", path.display());
                 }
                 Err(err) => self.status_msg = format!("Ladefehler: {err}"),
@@ -237,6 +258,10 @@ impl PopCraftApp {
         self.selected = res.doc.mechanisms.first().map(|m| m.id);
         self.engine = CommandEngine::new(res.doc);
         self.textures_dirty = true;
+        self.cutout_editor.selected_index = None;
+        self.cutout_editor.drag_target = None;
+        self.cutout_editor.drag_start_uv = None;
+        self.cutout_editor.drag_cur_uv = None;
         self.status_msg = format!(
             "3D-Import '{}' gebacken ({:?}, {} Ebene(n), {} Hinweise)",
             self.import_state.source_name, res.chosen_mode, res.layer_count, issues
@@ -267,14 +292,39 @@ impl PopCraftApp {
             }
 
             ui.separator();
-            if ui.button("↶ Undo").clicked() {
-                let _ = self.engine.undo();
+            if ui.button("↶ Undo").clicked() && self.engine.undo() {
+                self.textures_dirty = true;
+                if let Some(idx) = self.cutout_editor.selected_index
+                    && idx >= self.engine.doc.cutouts.len()
+                {
+                    self.cutout_editor.selected_index = None;
+                }
             }
-            if ui.button("↷ Redo").clicked() {
-                let _ = self.engine.redo();
+            if ui.button("↷ Redo").clicked() && self.engine.redo() {
+                self.textures_dirty = true;
+                if let Some(idx) = self.cutout_editor.selected_index
+                    && idx >= self.engine.doc.cutouts.len()
+                {
+                    self.cutout_editor.selected_index = None;
+                }
             }
 
             ui.separator();
+            if ui
+                .selectable_label(self.cutout_editor.enabled, "✂ Fenster/Türen")
+                .clicked()
+            {
+                self.cutout_editor.enabled = !self.cutout_editor.enabled;
+                self.cutout_editor.drag_target = None;
+                self.cutout_editor.drag_start_uv = None;
+                self.cutout_editor.drag_cur_uv = None;
+                self.status_msg = if self.cutout_editor.enabled {
+                    "Ausschnitt-Modus aktiv: Auf einer Texturfläche im 2D-Bogen ziehen (Rechts-/Mittelklick = Verschieben)."
+                        .to_string()
+                } else {
+                    "Ausschnitt-Modus beendet.".to_string()
+                };
+            }
             if ui.button("3D-Modell importieren…").clicked() {
                 self.import_3d_model_dialog();
             }
@@ -740,6 +790,112 @@ impl PopCraftApp {
             }
 
             ui.separator();
+            ui.heading("Fenster & Klapptüren");
+            if ui
+                .checkbox(&mut self.cutout_editor.enabled, "✂ Im 2D-Bogen zeichnen")
+                .changed()
+            {
+                self.cutout_editor.drag_target = None;
+                self.cutout_editor.drag_start_uv = None;
+                self.cutout_editor.drag_cur_uv = None;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.cutout_editor.default_arched, "Rundbogen");
+                ui.checkbox(
+                    &mut self.cutout_editor.default_hinged_left,
+                    "Klapptür (Scharnier links)",
+                );
+            });
+
+            if self.engine.doc.cutouts.is_empty() {
+                ui.weak("Noch keine Ausschnitte. Modus aktivieren und auf einer Texturfläche im 2D-Bogen ziehen.");
+            } else {
+                let mut remove_cutout_idx: Option<usize> = None;
+                for (idx, cut) in self.engine.doc.cutouts.iter().enumerate() {
+                    let is_sel = self.cutout_editor.selected_index == Some(idx);
+                    let icon = if cut.hinged_left { "🚪" } else { "▢" };
+                    let arch_tag = if cut.arched { " (Bogen)" } else { "" };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                is_sel,
+                                format!("{icon} {}{} [{}]", cut.label, arch_tag, cut.slot),
+                            )
+                            .clicked()
+                        {
+                            self.cutout_editor.selected_index = Some(idx);
+                        }
+                        if ui.small_button("✕").clicked() {
+                            remove_cutout_idx = Some(idx);
+                        }
+                    });
+                }
+                if let Some(idx) = remove_cutout_idx {
+                    self.engine.execute(Command::RemoveCutout { index: idx });
+                    self.textures_dirty = true;
+                    if let Some(sel) = self.cutout_editor.selected_index {
+                        if sel == idx {
+                            self.cutout_editor.selected_index = None;
+                        } else if sel > idx {
+                            self.cutout_editor.selected_index = Some(sel - 1);
+                        }
+                    }
+                    self.status_msg = "Ausschnitt entfernt (Undo verfügbar).".to_string();
+                }
+
+                let mut mark_dirty = false;
+                if let Some(sel_idx) = self.cutout_editor.selected_index
+                    && let Some(cut) = self.engine.doc.cutouts.get_mut(sel_idx)
+                {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut cut.label);
+                    });
+                    if ui.checkbox(&mut cut.arched, "Rundbogen").changed() {
+                        mark_dirty = true;
+                    }
+                    if ui
+                        .checkbox(&mut cut.hinged_left, "Klapptür (Scharnier links)")
+                        .changed()
+                    {
+                        mark_dirty = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut cut.u0, 0.02..=0.94).text("Links (u0)"))
+                        .changed()
+                    {
+                        cut.u1 = cut.u1.max((cut.u0 + 0.04).min(0.98));
+                        mark_dirty = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut cut.u1, 0.06..=0.98).text("Rechts (u1)"))
+                        .changed()
+                    {
+                        cut.u0 = cut.u0.min((cut.u1 - 0.04).max(0.02));
+                        mark_dirty = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut cut.v0, 0.02..=0.94).text("Oben (v0)"))
+                        .changed()
+                    {
+                        cut.v1 = cut.v1.max((cut.v0 + 0.04).min(0.98));
+                        mark_dirty = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut cut.v1, 0.06..=0.98).text("Unten (v1)"))
+                        .changed()
+                    {
+                        cut.v0 = cut.v0.min((cut.v1 - 0.04).max(0.02));
+                        mark_dirty = true;
+                    }
+                }
+                if mark_dirty {
+                    self.textures_dirty = true;
+                }
+            }
+
+            ui.separator();
             ui.heading("Live-Validierung");
             let issues = self.engine.doc.validate();
             let collisions = self.engine.doc.check_collisions();
@@ -1065,7 +1221,11 @@ impl PopCraftApp {
 
     fn draw_2d_viewport(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        if resp.dragged() {
+        let pan_button = ui.input(|i| {
+            i.pointer.button_down(egui::PointerButton::Secondary)
+                || i.pointer.button_down(egui::PointerButton::Middle)
+        });
+        if resp.dragged() && (!self.cutout_editor.enabled || pan_button) {
             self.sheet_pan += resp.drag_delta();
         }
         if resp.hovered() {
@@ -1105,6 +1265,12 @@ impl PopCraftApp {
         let origin = rect.min + egui::vec2(20.0, 38.0) + self.sheet_pan;
         let to_screen = |x_mm: f64, y_mm: f64| -> Pos2 {
             origin + egui::vec2(x_mm as f32 * px_per_mm, y_mm as f32 * px_per_mm)
+        };
+        let to_mm = |p: Pos2| -> (f64, f64) {
+            (
+                f64::from((p.x - origin.x) / px_per_mm),
+                f64::from((p.y - origin.y) / px_per_mm),
+            )
         };
 
         // Base card spread rect
@@ -1380,7 +1546,281 @@ impl PopCraftApp {
             }
         }
 
-        if let Some(id) = hit_selected {
+        // Draw selected cutout highlight on all matching textured placements
+        if let Some(sel_idx) = self.cutout_editor.selected_index
+            && let Some(cut) = self.engine.doc.cutouts.get(sel_idx)
+        {
+            for pp in &packed {
+                let ox = pp.x;
+                let oy = parts_top_mm + pp.y;
+                let draw_hl = |tp: &TexturePlacement2D| {
+                    let a = uv_to_placement_mm(cut.u0, cut.v0, tp);
+                    let b = uv_to_placement_mm(cut.u1, cut.v0, tp);
+                    let c = uv_to_placement_mm(cut.u1, cut.v1, tp);
+                    let d = uv_to_placement_mm(cut.u0, cut.v1, tp);
+                    let pts = vec![
+                        to_screen(ox + a.x, oy + a.y),
+                        to_screen(ox + b.x, oy + b.y),
+                        to_screen(ox + c.x, oy + c.y),
+                        to_screen(ox + d.x, oy + d.y),
+                    ];
+                    painter.add(Shape::convex_polygon(
+                        pts,
+                        Color32::from_rgba_unmultiplied(251, 191, 36, 55),
+                        Stroke::new(2.0, Color32::from_rgb(251, 191, 36)),
+                    ));
+                    if cut.hinged_left {
+                        painter.line_segment(
+                            [to_screen(ox + a.x, oy + a.y), to_screen(ox + d.x, oy + d.y)],
+                            Stroke::new(2.5, Color32::from_rgb(220, 38, 38)),
+                        );
+                    }
+                };
+                for tp in &pp.piece.extra_textures {
+                    if tp.slot == cut.slot {
+                        draw_hl(tp);
+                    }
+                }
+                if let Some(ref slot) = pp.piece.texture_slot
+                    && slot == &cut.slot
+                    && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
+                {
+                    let tp = TexturePlacement2D {
+                        slot: slot.clone(),
+                        x: tx,
+                        y: ty,
+                        w: tw,
+                        h: th,
+                        rot_quarters: 0,
+                    };
+                    draw_hl(&tp);
+                }
+            }
+        }
+
+        // Interactive cutout drawing (click-drag on any textured panel in cutout mode)
+        if self.cutout_editor.enabled && !pan_button {
+            if resp.drag_started()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let (mx, my) = to_mm(p);
+                self.cutout_editor.drag_target = None;
+                self.cutout_editor.drag_start_uv = None;
+                self.cutout_editor.drag_cur_uv = None;
+                'find_tp: for pp in &packed {
+                    let ox = pp.x;
+                    let oy = parts_top_mm + pp.y;
+                    let lx = mx - ox;
+                    let ly = my - oy;
+                    for tp in &pp.piece.extra_textures {
+                        if lx >= tp.x && lx <= tp.x + tp.w && ly >= tp.y && ly <= tp.y + tp.h {
+                            let uv = placement_mm_to_uv(PopVec2::new(lx, ly), tp);
+                            self.cutout_editor.drag_target = Some((pp.piece.id, ox, oy, tp.clone()));
+                            self.cutout_editor.drag_start_uv = Some((uv.x, uv.y));
+                            self.cutout_editor.drag_cur_uv = Some((uv.x, uv.y));
+                            break 'find_tp;
+                        }
+                    }
+                    if let Some(ref slot) = pp.piece.texture_slot
+                        && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
+                        && lx >= tx
+                        && lx <= tx + tw
+                        && ly >= ty
+                        && ly <= ty + th
+                    {
+                        let tp = TexturePlacement2D {
+                            slot: slot.clone(),
+                            x: tx,
+                            y: ty,
+                            w: tw,
+                            h: th,
+                            rot_quarters: 0,
+                        };
+                        let uv = placement_mm_to_uv(PopVec2::new(lx, ly), &tp);
+                        self.cutout_editor.drag_target = Some((pp.piece.id, ox, oy, tp));
+                        self.cutout_editor.drag_start_uv = Some((uv.x, uv.y));
+                        self.cutout_editor.drag_cur_uv = Some((uv.x, uv.y));
+                        break 'find_tp;
+                    }
+                }
+            }
+
+            if resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some((_, ox, oy, ref tp)) = self.cutout_editor.drag_target
+            {
+                let (mx, my) = to_mm(p);
+                let uv = placement_mm_to_uv(PopVec2::new(mx - ox, my - oy), tp);
+                self.cutout_editor.drag_cur_uv = Some((uv.x, uv.y));
+            }
+
+            if let (Some((_, ox, oy, ref tp)), Some((su, sv)), Some((cu, cv))) = (
+                &self.cutout_editor.drag_target,
+                self.cutout_editor.drag_start_uv,
+                self.cutout_editor.drag_cur_uv,
+            ) {
+                let u0 = su.min(cu);
+                let u1 = su.max(cu);
+                let v0 = sv.min(cv);
+                let v1 = sv.max(cv);
+                let a = uv_to_placement_mm(u0, v0, tp);
+                let b = uv_to_placement_mm(u1, v0, tp);
+                let c = uv_to_placement_mm(u1, v1, tp);
+                let d = uv_to_placement_mm(u0, v1, tp);
+                let pts = vec![
+                    to_screen(*ox + a.x, *oy + a.y),
+                    to_screen(*ox + b.x, *oy + b.y),
+                    to_screen(*ox + c.x, *oy + c.y),
+                    to_screen(*ox + d.x, *oy + d.y),
+                ];
+                painter.add(Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgba_unmultiplied(56, 189, 248, 70),
+                    Stroke::new(1.8, Color32::from_rgb(56, 189, 248)),
+                ));
+                if self.cutout_editor.default_arched {
+                    let u_mid = f64::midpoint(u0, u1);
+                    let half_du = (u1 - u0) * 0.5;
+                    let arch_h = half_du.min((v1 - v0) * 0.45);
+                    if arch_h > 1e-4 {
+                        let v_spring = v0 + arch_h;
+                        let mut prev_mm = uv_to_placement_mm(u1, v_spring, tp);
+                        for step in 1..=8usize {
+                            let ang = (step as f64) * std::f64::consts::PI / 8.0;
+                            let cur_mm = uv_to_placement_mm(
+                                u_mid + half_du * ang.cos(),
+                                v_spring - arch_h * ang.sin(),
+                                tp,
+                            );
+                            painter.line_segment(
+                                [
+                                    to_screen(*ox + prev_mm.x, *oy + prev_mm.y),
+                                    to_screen(*ox + cur_mm.x, *oy + cur_mm.y),
+                                ],
+                                Stroke::new(1.8, Color32::from_rgb(250, 204, 21)),
+                            );
+                            prev_mm = cur_mm;
+                        }
+                    }
+                }
+                if self.cutout_editor.default_hinged_left {
+                    painter.line_segment(
+                        [
+                            to_screen(*ox + a.x, *oy + a.y),
+                            to_screen(*ox + d.x, *oy + d.y),
+                        ],
+                        Stroke::new(2.5, Color32::from_rgb(220, 38, 38)),
+                    );
+                }
+            }
+
+            if resp.drag_stopped() {
+                if let (Some((mid, _, _, tp)), Some((su, sv)), Some((cu, cv))) = (
+                    self.cutout_editor.drag_target.take(),
+                    self.cutout_editor.drag_start_uv.take(),
+                    self.cutout_editor.drag_cur_uv.take(),
+                ) {
+                    let u0 = su.min(cu).clamp(0.02, 0.98);
+                    let u1 = su.max(cu).clamp(0.02, 0.98);
+                    let v0 = sv.min(cv).clamp(0.02, 0.98);
+                    let v1 = sv.max(cv).clamp(0.02, 0.98);
+                    if u1 - u0 >= 0.04 && v1 - v0 >= 0.04 {
+                        let next_n = self.engine.doc.cutouts.len() + 1;
+                        let label = if self.cutout_editor.default_hinged_left {
+                            format!("Tür {next_n}")
+                        } else {
+                            format!("Fenster {next_n}")
+                        };
+                        let slot = tp.slot;
+                        let cutout = PanelCutout {
+                            slot: slot.clone(),
+                            u0,
+                            v0,
+                            u1,
+                            v1,
+                            arched: self.cutout_editor.default_arched,
+                            hinged_left: self.cutout_editor.default_hinged_left,
+                            label: label.clone(),
+                        };
+                        self.engine.execute(Command::AddCutout { cutout });
+                        self.cutout_editor.selected_index =
+                            Some(self.engine.doc.cutouts.len() - 1);
+                        self.selected = Some(mid);
+                        self.textures_dirty = true;
+                        self.status_msg = format!("Ausschnitt '{label}' auf [{slot}] erstellt.");
+                    }
+                } else {
+                    self.cutout_editor.drag_target = None;
+                    self.cutout_editor.drag_start_uv = None;
+                    self.cutout_editor.drag_cur_uv = None;
+                }
+            }
+
+            // Clicking inside an existing cutout selects it for editing in the Inspector
+            if let Some(cp) = clicked_pos {
+                let (mx, my) = to_mm(cp);
+                let mut found_cut: Option<usize> = None;
+                'hit_cut: for (idx, cut) in self.engine.doc.cutouts.iter().enumerate() {
+                    for pp in &packed {
+                        let lx = mx - pp.x;
+                        let ly = my - (parts_top_mm + pp.y);
+                        for tp in &pp.piece.extra_textures {
+                            if tp.slot == cut.slot
+                                && lx >= tp.x
+                                && lx <= tp.x + tp.w
+                                && ly >= tp.y
+                                && ly <= tp.y + tp.h
+                            {
+                                let uv = placement_mm_to_uv(PopVec2::new(lx, ly), tp);
+                                if uv.x >= cut.u0
+                                    && uv.x <= cut.u1
+                                    && uv.y >= cut.v0
+                                    && uv.y <= cut.v1
+                                {
+                                    found_cut = Some(idx);
+                                    break 'hit_cut;
+                                }
+                            }
+                        }
+                        if let Some(ref slot) = pp.piece.texture_slot
+                            && slot == &cut.slot
+                            && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
+                            && lx >= tx
+                            && lx <= tx + tw
+                            && ly >= ty
+                            && ly <= ty + th
+                        {
+                            let tp = TexturePlacement2D {
+                                slot: slot.clone(),
+                                x: tx,
+                                y: ty,
+                                w: tw,
+                                h: th,
+                                rot_quarters: 0,
+                            };
+                            let uv = placement_mm_to_uv(PopVec2::new(lx, ly), &tp);
+                            if uv.x >= cut.u0
+                                && uv.x <= cut.u1
+                                && uv.y >= cut.v0
+                                && uv.y <= cut.v1
+                            {
+                                found_cut = Some(idx);
+                                break 'hit_cut;
+                            }
+                        }
+                    }
+                }
+                if let Some(idx) = found_cut {
+                    self.cutout_editor.selected_index = Some(idx);
+                    self.status_msg = format!(
+                        "Ausschnitt ausgewählt: {}",
+                        self.engine.doc.cutouts[idx].label
+                    );
+                } else if let Some(id) = hit_selected {
+                    self.selected = Some(id);
+                }
+            }
+        } else if let Some(id) = hit_selected {
             self.selected = Some(id);
             self.status_msg = format!("Ausgewählt: #{id_num}", id_num = id.0);
         }
@@ -1390,10 +1830,15 @@ impl PopCraftApp {
         } else {
             Color32::from_rgb(30, 41, 59)
         };
+        let header_text = if self.cutout_editor.enabled {
+            "2D-Schnittbogen — ✂ Ausschnitt-Modus (auf Textur ziehen)"
+        } else {
+            "2D-Schnittbogen (Klicken wählt Mechanismus)"
+        };
         painter.text(
             rect.min + egui::vec2(12.0, 10.0),
             Align2::LEFT_TOP,
-            "2D-Schnittbogen (Klicken wählt Mechanismus)",
+            header_text,
             FontId::proportional(14.0),
             text_col,
         );
