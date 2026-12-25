@@ -293,10 +293,20 @@ fn generate_depth_slices_popup_inner(
     };
 
     if with_side_walls && side_y_max > side_y_min + 1.0 {
-        let side_len = side_y_max - side_y_min;
-        let tex_side_w = (f64::from(tex_h) * (side_len / plane_h.max(1e-6)))
-            .round()
-            .clamp(96.0, 512.0) as u32;
+        // Match (tex_side_w / tex_side_h) to the model's true Z/Y side aspect ratio so
+        // render_ortho_view uses the exact same vertical fill (1 - 2*pad_frac) as the front slices.
+        // Previously clamping tex_side_w to 512 while keeping tex_h tall shrank long models
+        // (e.g. sports cars) vertically by ~2x.
+        let side_aspect = (sz.z / sz.y.max(1e-6)).clamp(0.25, 6.0);
+        let (tex_side_w, tex_side_h) = if side_aspect >= 1.0 {
+            let tw = 640u32;
+            let th = ((f64::from(tw) / side_aspect).round() as u32).clamp(64, 512);
+            (tw, th)
+        } else {
+            let th = 512u32;
+            let tw = ((f64::from(th) * side_aspect).round() as u32).clamp(64, 512);
+            (tw, th)
+        };
         let half_w = plane_w * 0.5;
         for (is_right, view, slot, label, col) in [
             (
@@ -314,7 +324,7 @@ fn generate_depth_slices_popup_inner(
                 Rgb::new(104, 126, 158),
             ),
         ] {
-            let side_img = render_ortho_view(model, view, tex_side_w, tex_h, 0.03, 0);
+            let side_img = render_ortho_view(model, view, tex_side_w, tex_side_h, 0.03, 0);
             let contour = extract_alpha_contour(&side_img, 24, opts.contour_epsilon_px);
             doc.set_texture(slot, encode_b64(&side_img));
             if contour.len() >= 4 {
@@ -774,6 +784,103 @@ mod tests {
         assert!(
             issues.is_empty(),
             "cross model should fold flat cleanly with no issues: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn cross_slices_long_car_side_walls_match_front_height() {
+        use crate::image_codec::{base64_decode, decode_image_bytes};
+
+        let mut model = synthetic_cube_model();
+        // Long sleek sports car: X=1.2 (width), Y=0.55 (height), Z=3.6 (length -> side aspect ~6.5)
+        model.tris.clear();
+        let make_box_face = |verts: [Vec3; 4]| {
+            let uv = [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ];
+            [
+                TexturedTri {
+                    verts: [verts[0], verts[1], verts[2]],
+                    uvs: [uv[0], uv[1], uv[2]],
+                    tex_idx: 0,
+                },
+                TexturedTri {
+                    verts: [verts[0], verts[2], verts[3]],
+                    uvs: [uv[0], uv[2], uv[3]],
+                    tex_idx: 0,
+                },
+            ]
+        };
+        let (hx, hy, hz) = (0.6, 0.55, 1.8);
+        model.tris.extend(make_box_face([
+            Vec3::new(-hx, 0.0, hz),
+            Vec3::new(hx, 0.0, hz),
+            Vec3::new(hx, hy, hz),
+            Vec3::new(-hx, hy, hz),
+        ]));
+        model.tris.extend(make_box_face([
+            Vec3::new(-hx, 0.0, -hz),
+            Vec3::new(hx, 0.0, -hz),
+            Vec3::new(hx, hy, -hz),
+            Vec3::new(-hx, hy, -hz),
+        ]));
+        model.tris.extend(make_box_face([
+            Vec3::new(-hx, 0.0, -hz),
+            Vec3::new(-hx, 0.0, hz),
+            Vec3::new(-hx, hy, hz),
+            Vec3::new(-hx, hy, -hz),
+        ]));
+        model.tris.extend(make_box_face([
+            Vec3::new(hx, 0.0, -hz),
+            Vec3::new(hx, 0.0, hz),
+            Vec3::new(hx, hy, hz),
+            Vec3::new(hx, hy, -hz),
+        ]));
+        model.recompute_bounds();
+
+        let opts = AutoPopupOptions {
+            title: "Long Car Cross".to_string(),
+            mode: AutoPopupMode::CrossSlices { layers: 3 },
+            ..AutoPopupOptions::default()
+        };
+        let res = generate_popup_from_model(&model, &opts);
+        assert!(res.doc.validate().is_empty(), "must validate cleanly");
+
+        let vertical_fill = |slot: &str| -> f64 {
+            let tex = res
+                .doc
+                .textures
+                .iter()
+                .find(|t| t.slot == slot)
+                .expect("texture slot present");
+            let img = decode_image_bytes(&base64_decode(&tex.png_base64).expect("b64"))
+                .expect("png");
+            let mut min_y = img.height;
+            let mut max_y = 0u32;
+            for py in 0..img.height {
+                for px in 0..img.width {
+                    if img.get_pixel(px, py)[3] > 24 {
+                        min_y = min_y.min(py);
+                        max_y = max_y.max(py);
+                    }
+                }
+            }
+            f64::from(max_y.saturating_sub(min_y) + 1) / f64::from(img.height)
+        };
+
+        let front_fill = vertical_fill("slice_1");
+        let left_fill = vertical_fill("side_left");
+        let right_fill = vertical_fill("side_right");
+        assert!(
+            left_fill > 0.80 && (front_fill - left_fill).abs() < 0.12,
+            "side_left vertical fill ({left_fill:.3}) must match front slice ({front_fill:.3})"
+        );
+        assert!(
+            right_fill > 0.80 && (front_fill - right_fill).abs() < 0.12,
+            "side_right vertical fill ({right_fill:.3}) must match front slice ({front_fill:.3})"
         );
     }
 }
