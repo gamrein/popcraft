@@ -1,17 +1,23 @@
+pub mod auto_popup;
 pub mod contour;
 pub mod deflate;
 pub mod error;
 pub mod image_codec;
+pub mod model_loader;
 pub mod popup_baker;
 pub mod project;
 pub mod texture;
 
+pub use auto_popup::{
+    AutoPopupMode, AutoPopupOptions, AutoPopupResult, BaseCardStyle, generate_popup_from_model,
+};
 pub use contour::extract_alpha_contour;
 pub use error::IoError;
+pub use model_loader::{load_from_glb_bytes, load_from_zip_bytes, load_textured_model};
 pub use popup_baker::{
     OrthoView, TexturedModel, bake_cozy_interior_texture, bake_garden_spread_texture,
-    load_textured_obj, punch_cutout_windows, render_ortho_view, write_contact_sheet_png,
-    write_textured_popup_pdf,
+    load_textured_obj, punch_cutout_windows, render_ortho_depth_slice, render_ortho_view,
+    write_contact_sheet_png, write_textured_popup_pdf,
 };
 pub use project::{deserialize_project, read_project, serialize_project, write_project};
 pub use texture::TextureImage;
