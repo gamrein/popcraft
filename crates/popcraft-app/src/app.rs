@@ -1654,7 +1654,7 @@ impl PopCraftApp {
                 self.cutout_editor.drag_cur_uv = Some((uv.x, uv.y));
             }
 
-            if let (Some((_, ox, oy, ref tp)), Some((su, sv)), Some((cu, cv))) = (
+            if let (Some((_, ox, oy, tp)), Some((su, sv)), Some((cu, cv))) = (
                 &self.cutout_editor.drag_target,
                 self.cutout_editor.drag_start_uv,
                 self.cutout_editor.drag_cur_uv,
