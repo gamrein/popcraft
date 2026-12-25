@@ -886,11 +886,28 @@ impl Mechanism {
                 let x5 = x4 + height;
                 let x6 = total_w;
 
-                // Outer cut boundary
-                segments.push(Segment2D { a: Vec2::new(x0, 0.0), b: Vec2::new(x6, 0.0), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(x6, 0.0), b: Vec2::new(x6, h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(x6, h), b: Vec2::new(x0, h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(x0, h), b: Vec2::new(x0, 0.0), kind: LineKind::Cut });
+                // Outer cut boundary with tapered paper-engineering glue tabs
+                let ch = (tab_w * 0.45).min(h * 0.22);
+                let l_tab = [
+                    Vec2::new(x1, 0.0),
+                    Vec2::new(x0, ch),
+                    Vec2::new(x0, h - ch),
+                    Vec2::new(x1, h),
+                ];
+                let r_tab = [
+                    Vec2::new(x5, 0.0),
+                    Vec2::new(x6, ch),
+                    Vec2::new(x6, h - ch),
+                    Vec2::new(x5, h),
+                ];
+                segments.push(Segment2D { a: l_tab[0], b: r_tab[0], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[0], b: r_tab[1], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[1], b: r_tab[2], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[2], b: r_tab[3], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[3], b: l_tab[3], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[3], b: l_tab[2], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[2], b: l_tab[1], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[1], b: l_tab[0], kind: LineKind::Cut });
 
                 // Internal fold lines
                 segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, h), kind: LineKind::Valley });
@@ -899,8 +916,11 @@ impl Mechanism {
                 segments.push(Segment2D { a: Vec2::new(x4, 0.0), b: Vec2::new(x4, h), kind: LineKind::Mountain });
                 segments.push(Segment2D { a: Vec2::new(x5, 0.0), b: Vec2::new(x5, h), kind: LineKind::Valley });
 
-                annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
-                annotations.push((Vec2::new(x5 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
+                annotations.push((Vec2::new(x1 * 0.52, h * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(x5 + tab_w * 0.48, h * 0.5), format!("{}R", self.id.0)));
+
+                let tab_col = Rgb::new(244, 238, 224);
+                let glue_tab_fills = vec![(l_tab, tab_col), (r_tab, tab_col)];
 
                 let extra_textures = if let Some(ref prefix) = self.texture_slot {
                     vec![
@@ -945,7 +965,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures,
-                    glue_tab_fills: Vec::new(),
+                    glue_tab_fills,
                 }
             }
             MechanismKind::ParallelTent {
@@ -959,18 +979,38 @@ impl Mechanism {
                 let x1 = tab_w;
                 let x2 = x1 + panel_len;
                 let x3 = x2 + panel_len;
+                let ch = (tab_w * 0.45).min(h * 0.22);
+                let l_tab = [
+                    Vec2::new(x1, 0.0),
+                    Vec2::new(0.0, ch),
+                    Vec2::new(0.0, h - ch),
+                    Vec2::new(x1, h),
+                ];
+                let r_tab = [
+                    Vec2::new(x3, 0.0),
+                    Vec2::new(total_w, ch),
+                    Vec2::new(total_w, h - ch),
+                    Vec2::new(x3, h),
+                ];
 
-                segments.push(Segment2D { a: Vec2::new(0.0, 0.0), b: Vec2::new(total_w, 0.0), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(total_w, 0.0), b: Vec2::new(total_w, h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(total_w, h), b: Vec2::new(0.0, h), kind: LineKind::Cut });
-                segments.push(Segment2D { a: Vec2::new(0.0, h), b: Vec2::new(0.0, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[0], b: r_tab[0], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[0], b: r_tab[1], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[1], b: r_tab[2], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[2], b: r_tab[3], kind: LineKind::Cut });
+                segments.push(Segment2D { a: r_tab[3], b: l_tab[3], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[3], b: l_tab[2], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[2], b: l_tab[1], kind: LineKind::Cut });
+                segments.push(Segment2D { a: l_tab[1], b: l_tab[0], kind: LineKind::Cut });
 
                 segments.push(Segment2D { a: Vec2::new(x1, 0.0), b: Vec2::new(x1, h), kind: LineKind::Valley });
                 segments.push(Segment2D { a: Vec2::new(x2, 0.0), b: Vec2::new(x2, h), kind: LineKind::Mountain });
                 segments.push(Segment2D { a: Vec2::new(x3, 0.0), b: Vec2::new(x3, h), kind: LineKind::Valley });
 
-                annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
-                annotations.push((Vec2::new(x3 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
+                annotations.push((Vec2::new(x1 * 0.52, h * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(x3 + tab_w * 0.48, h * 0.5), format!("{}R", self.id.0)));
+
+                let tab_col = Rgb::new(244, 238, 224);
+                let glue_tab_fills = vec![(l_tab, tab_col), (r_tab, tab_col)];
 
                 let extra_textures = if let Some(ref prefix) = self.texture_slot {
                     vec![
@@ -1007,7 +1047,7 @@ impl Mechanism {
                     texture_slot: None,
                     texture_rect: None,
                     extra_textures,
-                    glue_tab_fills: Vec::new(),
+                    glue_tab_fills,
                 }
             }
             MechanismKind::VFold {

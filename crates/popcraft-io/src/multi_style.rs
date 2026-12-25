@@ -237,6 +237,16 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
     let max_h = sz.y.max(1e-6);
     let max_w = sz.x.max(1e-6);
 
+    // Trim ultra-flat front/back ground-skirt bins so empty lawn borders don't spawn 14 mm scraps
+    while groups.len() > 1 && (groups[0].y_max - groups[0].y_min) < 0.14 * max_h {
+        groups.remove(0);
+    }
+    while groups.len() > 1
+        && (groups[groups.len() - 1].y_max - groups[groups.len() - 1].y_min) < 0.14 * max_h
+    {
+        groups.pop();
+    }
+
     // Greedily merge the two most similar adjacent depth groups until <= 4 remain
     // (or remaining transitions are distinct architectural/object steps).
     while groups.len() > 2 {
@@ -265,6 +275,38 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         left.y_min = left.y_min.min(right.y_min);
         left.y_max = left.y_max.max(right.y_max);
         left.top_taper = f64::midpoint(left.top_taper, right.top_taper);
+    }
+
+    // Absorb narrow low-height edge/middle slivers (< 15% of Z span) into their nearest neighbor
+    while groups.len() > 1 {
+        let sliver = groups.iter().position(|g| {
+            (g.z1 - g.z0) < 0.15 * span_z && (g.y_max - g.y_min) < 0.55 * max_h
+        });
+        let Some(idx) = sliver else {
+            break;
+        };
+        let target_idx = if idx == 0 {
+            1
+        } else if idx + 1 == groups.len() {
+            idx - 1
+        } else {
+            let cur_h = groups[idx].y_max - groups[idx].y_min;
+            let dl = ((groups[idx - 1].y_max - groups[idx - 1].y_min) - cur_h).abs();
+            let dr = ((groups[idx + 1].y_max - groups[idx + 1].y_min) - cur_h).abs();
+            if dl <= dr { idx - 1 } else { idx + 1 }
+        };
+        let removed = groups.remove(idx);
+        let dst = if target_idx > idx {
+            &mut groups[target_idx - 1]
+        } else {
+            &mut groups[target_idx]
+        };
+        dst.z0 = dst.z0.min(removed.z0);
+        dst.z1 = dst.z1.max(removed.z1);
+        dst.x_min = dst.x_min.min(removed.x_min);
+        dst.x_max = dst.x_max.max(removed.x_max);
+        dst.y_min = dst.y_min.min(removed.y_min);
+        dst.y_max = dst.y_max.max(removed.y_max);
     }
 
     // Build VolumetricPrimitives and classify into Box-Fold / Step-Fold / Tent-Fold / V-Fold
@@ -308,15 +350,17 @@ fn fit_volumetric_primitives(model: &TexturedModel) -> Vec<VolumetricPrimitive> 
         .collect()
 }
 
+const CARDSTOCK_BG: [u8; 3] = [245, 239, 228];
+
 fn bake_box_textures(
     doc: &mut Document,
     sub: &TexturedModel,
+    top_model: &TexturedModel,
     prefix: &str,
-    height_mm: f64,
-    depth_mm: f64,
-    len_mm: f64,
+    dims: (f64, f64, f64),
     eps: f64,
 ) {
+    let (height_mm, depth_mm, len_mm) = dims;
     let side_aspect = (len_mm / height_mm.max(1.0)).clamp(0.25, 5.0);
     let (side_w, side_h) = if side_aspect >= 1.0 {
         let tw = 420u32;
@@ -334,15 +378,16 @@ fn bake_box_textures(
         (((f64::from(th) * top_aspect).round() as u32).clamp(64, 420), th)
     };
 
-    for (suffix, view, iw, ih) in [
-        ("left", OrthoView::LeftNegX, side_w, side_h),
-        ("right", OrthoView::RightPosX, side_w, side_h),
-        ("top", OrthoView::TopPosY, top_w, top_h),
+    for (suffix, src_model, view, iw, ih) in [
+        ("left", sub, OrthoView::LeftNegX, side_w, side_h),
+        ("right", sub, OrthoView::RightPosX, side_w, side_h),
+        ("top", top_model, OrthoView::TopPosY, top_w, top_h),
     ] {
-        let img = render_ortho_view(sub, view, iw, ih, 0.02, 0);
+        let img = render_ortho_view(src_model, view, iw, ih, 0.015, 4);
         let slot = format!("{prefix}_{suffix}");
         let contour = extract_alpha_contour(&img, 24, eps);
-        doc.set_texture(&slot, encode_b64(&img));
+        let solid = img.composite_on_rgb(CARDSTOCK_BG);
+        doc.set_texture(&slot, encode_b64(&solid));
         if contour.len() >= 4 {
             doc.set_contour(&slot, contour);
         }
@@ -366,10 +411,11 @@ fn bake_tent_textures(
         (((f64::from(th) * slope_aspect).round() as u32).clamp(64, 420), th)
     };
     for (suffix, view) in [("left", OrthoView::RoofLeft), ("right", OrthoView::RoofRight)] {
-        let img = render_ortho_view(sub, view, sw, sh, 0.02, 0);
+        let img = render_ortho_view(sub, view, sw, sh, 0.015, 4);
         let slot = format!("{prefix}_{suffix}");
         let contour = extract_alpha_contour(&img, 24, eps);
-        doc.set_texture(&slot, encode_b64(&img));
+        let solid = img.composite_on_rgb(CARDSTOCK_BG);
+        doc.set_texture(&slot, encode_b64(&solid));
         if contour.len() >= 4 {
             doc.set_contour(&slot, contour);
         }
@@ -377,9 +423,10 @@ fn bake_tent_textures(
 }
 
 fn bake_vfold_texture(doc: &mut Document, sub: &TexturedModel, slot: &str, eps: f64) {
-    let img = render_ortho_view(sub, OrthoView::FrontPosZ, 360, 360, 0.02, 0);
+    let img = render_ortho_view(sub, OrthoView::FrontPosZ, 360, 360, 0.015, 4);
     let contour = extract_alpha_contour(&img, 24, eps);
-    doc.set_texture(slot, encode_b64(&img));
+    let solid = img.composite_on_rgb(CARDSTOCK_BG);
+    doc.set_texture(slot, encode_b64(&solid));
     if contour.len() >= 4 {
         doc.set_contour(slot, contour);
     }
@@ -478,10 +525,9 @@ pub fn generate_multi_style_popup(
                     bake_box_textures(
                         &mut doc,
                         &box_sub,
+                        &sub,
                         &box_prefix,
-                        base_h,
-                        depth,
-                        prim_len,
+                        (base_h, depth, prim_len),
                         opts.contour_epsilon_px,
                     );
                     doc.set_mechanism_texture(box_id, box_prefix);
@@ -538,10 +584,9 @@ pub fn generate_multi_style_popup(
                     bake_box_textures(
                         &mut doc,
                         &sub,
+                        &sub,
                         &prefix,
-                        height,
-                        depth,
-                        prim_len,
+                        (height, depth, prim_len),
                         opts.contour_epsilon_px,
                     );
                     doc.set_mechanism_texture(bid, prefix);

@@ -251,12 +251,18 @@ where
 
             for raw in mtl_text.lines() {
                 let line = raw.trim();
-                if let Some(name) = line.strip_prefix("newmtl").map(str::trim) {
+                let lower = line.to_ascii_lowercase();
+                if let Some(name) = lower
+                    .starts_with("newmtl")
+                    .then(|| line[6..].trim())
+                    .filter(|s| !s.is_empty())
+                {
                     flush_solid(&cur_mat, cur_kd, cur_has_map, &mut mtl_textures, &mut loaded_textures);
-                    cur_mat = Some(name.to_string());
+                    cur_mat = Some(name.to_ascii_lowercase());
                     cur_kd = [212, 198, 178];
                     cur_has_map = false;
-                } else if let Some(rest) = line.strip_prefix("Kd ") {
+                } else if lower.starts_with("kd ") {
+                    let rest = &line[3..];
                     let mut p = rest.split_whitespace();
                     if let (Ok(r), Ok(g), Ok(b)) = (
                         parse_next_f64(&mut p),
@@ -269,8 +275,8 @@ where
                             (b.clamp(0.0, 1.0) * 255.0).round() as u8,
                         ];
                     }
-                } else if let Some(rest) = line.strip_prefix("map_Kd") {
-                    let tex_ref = rest.trim();
+                } else if lower.starts_with("map_kd ") || lower.starts_with("map_kd\t") {
+                    let tex_ref = extract_mtl_tex_path(&line[6..]);
                     if !tex_ref.is_empty()
                         && let Some(img_bytes) = resolve_file(tex_ref)
                         && let Ok(img) = decode_image_bytes(&img_bytes)
@@ -291,18 +297,26 @@ where
     if loaded_textures.is_empty() {
         loaded_textures.push(solid_texture([216, 204, 184]));
     }
+    let fallback_idx = pick_best_albedo_index(&loaded_textures, &vec![String::new(); loaded_textures.len()]);
 
     let tris: Vec<TexturedTri> = raw_tris
         .into_iter()
         .map(|(verts, uvs, mat)| {
             let tex_idx = mat
                 .as_ref()
-                .and_then(|m| mtl_textures.get(m).copied())
-                .unwrap_or(0);
+                .and_then(|m| mtl_textures.get(&m.to_ascii_lowercase()).copied())
+                .unwrap_or(fallback_idx);
+            let final_idx = if is_likely_normal_map(&loaded_textures[tex_idx])
+                && !is_likely_normal_map(&loaded_textures[fallback_idx])
+            {
+                fallback_idx
+            } else {
+                tex_idx
+            };
             TexturedTri {
                 verts,
                 uvs,
-                tex_idx,
+                tex_idx: final_idx,
             }
         })
         .collect();
@@ -363,9 +377,11 @@ pub fn load_from_glb_bytes(bytes: &[u8]) -> Result<TexturedModel, IoError> {
     let materials_json = root.get_array("materials").unwrap_or(&[]);
     let meshes_json = root.get_array("meshes").unwrap_or(&[]);
 
-    // Decode embedded images
+    // Decode embedded images and keep their glTF names for smart albedo selection
     let mut decoded_images: Vec<TextureImage> = Vec::new();
+    let mut image_names: Vec<String> = Vec::new();
     for img_val in images_json {
+        let img_name = img_val.get_str("name").unwrap_or("").to_string();
         if let Some(bv_idx) = img_val.get_usize("bufferView")
             && let Some(bv) = buffer_views.get(bv_idx)
         {
@@ -375,25 +391,53 @@ pub fn load_from_glb_bytes(bytes: &[u8]) -> Result<TexturedModel, IoError> {
                 && let Ok(img) = decode_image_bytes(slice)
             {
                 decoded_images.push(img);
+                image_names.push(img_name);
                 continue;
             }
         }
         decoded_images.push(solid_texture([212, 198, 178]));
+        image_names.push(img_name);
     }
     if decoded_images.is_empty() {
         decoded_images.push(solid_texture([212, 198, 178]));
+        image_names.push(String::new());
     }
+    let fallback_albedo = pick_best_albedo_index(&decoded_images, &image_names);
+
+    let texture_source = |tex_obj: &JsonVal| -> Option<usize> {
+        tex_obj
+            .get_usize("index")
+            .and_then(|tex_i| textures_json.get(tex_i))
+            .and_then(|t| {
+                t.get_usize("source").or_else(|| {
+                    t.get_obj("extensions")
+                        .and_then(|ext| ext.get_obj("KHR_texture_basisu"))
+                        .and_then(|b| b.get_usize("source"))
+                })
+            })
+            .filter(|&src| src < decoded_images.len())
+    };
 
     let material_to_img = |mat_idx: usize| -> usize {
-        materials_json
-            .get(mat_idx)
-            .and_then(|m| m.get_obj("pbrMetallicRoughness"))
-            .and_then(|pbr| pbr.get_obj("baseColorTexture"))
-            .and_then(|t| t.get_usize("index"))
-            .and_then(|tex_i| textures_json.get(tex_i))
-            .and_then(|t| t.get_usize("source"))
-            .filter(|&src| src < decoded_images.len())
-            .unwrap_or(0)
+        let picked = materials_json.get(mat_idx).and_then(|m| {
+            m.get_obj("pbrMetallicRoughness")
+                .and_then(|pbr| pbr.get_obj("baseColorTexture"))
+                .and_then(texture_source)
+                .or_else(|| {
+                    m.get_obj("extensions")
+                        .and_then(|ext| ext.get_obj("KHR_materials_pbrSpecularGlossiness"))
+                        .and_then(|sg| sg.get_obj("diffuseTexture"))
+                        .and_then(texture_source)
+                })
+        });
+        let idx = picked.unwrap_or(fallback_albedo);
+        if is_likely_normal_map(&decoded_images[idx])
+            && !is_likely_normal_map(&decoded_images[fallback_albedo])
+        {
+            fallback_albedo
+        } else {
+            idx
+        }
     };
 
     let mut tris = Vec::new();
@@ -419,7 +463,7 @@ pub fn load_from_glb_bytes(bytes: &[u8]) -> Result<TexturedModel, IoError> {
 
             let tex_idx = prim
                 .get_usize("material")
-                .map_or(0, material_to_img);
+                .map_or(fallback_albedo, material_to_img);
 
             for tri_i in indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri_i[0], tri_i[1], tri_i[2]);
@@ -596,6 +640,161 @@ fn resolve_index(raw: isize, len: usize) -> Result<usize, IoError> {
     Ok(idx.cast_unsigned())
 }
 
+fn extract_mtl_tex_path(rest: &str) -> &str {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match tokens[i] {
+            "-blendu" | "-blendv" | "-cc" | "-clamp" | "-imfchan" | "-texres" | "-bm" => {
+                i += 2;
+            }
+            "-mm" => i += 3,
+            "-o" | "-s" | "-t" => {
+                i += 1;
+                let mut skipped = 0usize;
+                while i < tokens.len() && skipped < 3 && tokens[i].parse::<f64>().is_ok() {
+                    i += 1;
+                    skipped += 1;
+                }
+            }
+            _ => {
+                let first = tokens[i];
+                if let Some(pos) = trimmed.find(first) {
+                    let tail = trimmed[pos..].trim();
+                    if let Some(inner) = tail.strip_prefix('"')
+                        && let Some(end_q) = inner.find('"')
+                    {
+                        return inner[..end_q].trim();
+                    }
+                    return tail;
+                }
+                return first;
+            }
+        }
+    }
+    tokens.last().copied().unwrap_or("").trim_matches('"')
+}
+
+fn is_data_map_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "normal", "norm", "_nrm", "-nrm", "bump", "rough", "metal", "_orm", "-orm", "_mr", "ao",
+        "ambient", "occlusion", "height", "displace", "specular", "spec", "gloss", "emissive",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn is_albedo_map_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["albedo", "basecolor", "base_color", "diffuse", "color", "_col", "kd"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+fn is_solid_like(img: &TextureImage) -> bool {
+    if img.width <= 4 && img.height <= 4 {
+        return true;
+    }
+    let sx = (img.width / 8).max(1);
+    let sy = (img.height / 8).max(1);
+    let first = img.get_pixel(0, 0);
+    let mut diffs = 0u32;
+    let mut y = 0u32;
+    while y < img.height {
+        let mut x = 0u32;
+        while x < img.width {
+            let p = img.get_pixel(x, y);
+            if p[0].abs_diff(first[0]) > 4
+                || p[1].abs_diff(first[1]) > 4
+                || p[2].abs_diff(first[2]) > 4
+            {
+                diffs += 1;
+            }
+            x += sx;
+        }
+        y += sy;
+    }
+    diffs == 0
+}
+
+/// Detects tangent-space normal maps whose opaque pixels cluster around neutral blue `(128,128,255)`.
+fn is_likely_normal_map(img: &TextureImage) -> bool {
+    if img.width == 0 || img.height == 0 {
+        return false;
+    }
+    let step_x = (img.width / 16).max(1);
+    let step_y = (img.height / 16).max(1);
+    let mut total = 0u64;
+    let mut blue_dominant = 0u64;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+
+    let mut y = 0u32;
+    while y < img.height {
+        let mut x = 0u32;
+        while x < img.width {
+            let p = img.get_pixel(x, y);
+            if p[3] >= 128 {
+                total += 1;
+                sum_r += u64::from(p[0]);
+                sum_g += u64::from(p[1]);
+                sum_b += u64::from(p[2]);
+                if p[2] >= 170
+                    && p[2] > p[0].saturating_add(18)
+                    && p[2] > p[1].saturating_add(18)
+                {
+                    blue_dominant += 1;
+                }
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if total == 0 {
+        return false;
+    }
+    let avg_r = sum_r as f64 / total as f64;
+    let avg_g = sum_g as f64 / total as f64;
+    let avg_b = sum_b as f64 / total as f64;
+    let frac = blue_dominant as f64 / total as f64;
+    frac >= 0.55 && avg_b >= 185.0 && (avg_r - 128.0).abs() <= 45.0 && (avg_g - 128.0).abs() <= 45.0
+}
+
+fn pick_best_albedo_index(images: &[TextureImage], names: &[String]) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_score = i32::MIN;
+    for (idx, img) in images.iter().enumerate() {
+        let name = names.get(idx).map_or("", String::as_str);
+        let mut score = 0i32;
+        if is_albedo_map_name(name) {
+            score += 40;
+        }
+        if is_data_map_name(name) {
+            score -= 60;
+        }
+        if is_likely_normal_map(img) {
+            score -= 100;
+        }
+        if !is_solid_like(img) {
+            score += 20;
+        }
+        if img.width >= 64 && img.height >= 64 {
+            score += 10;
+        }
+        if score > best_score {
+            best_score = score;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
 // ---------------------------------------------------------------------------
 // Minimal zero-dependency JSON parser for glTF 2.0 headers
 // ---------------------------------------------------------------------------
@@ -603,6 +802,7 @@ fn resolve_index(raw: isize, len: usize) -> Result<usize, IoError> {
 #[derive(Debug, Clone)]
 enum JsonVal {
     Other,
+    Str(String),
     Num(f64),
     Arr(Vec<JsonVal>),
     Obj(HashMap<String, JsonVal>),
@@ -612,6 +812,14 @@ impl JsonVal {
     fn get_obj(&self, key: &str) -> Option<&Self> {
         if let Self::Obj(map) = self {
             map.get(key)
+        } else {
+            None
+        }
+    }
+
+    fn get_str(&self, key: &str) -> Option<&str> {
+        if let Some(Self::Str(s)) = self.get_obj(key) {
+            Some(s.as_str())
         } else {
             None
         }
@@ -665,7 +873,7 @@ impl JsonParser<'_> {
         match self.peek() {
             Some(b'{') => self.parse_obj(),
             Some(b'[') => self.parse_arr(),
-            Some(b'"') => self.parse_str().map(|_| JsonVal::Other),
+            Some(b'"') => self.parse_str().map(JsonVal::Str),
             Some(b't' | b'n') => {
                 self.pos += 4;
                 Ok(JsonVal::Other)
@@ -774,5 +982,47 @@ impl JsonParser<'_> {
         s.parse::<f64>()
             .map(JsonVal::Num)
             .map_err(|_| format!("invalid JSON number '{s}'"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_map_is_detected_and_never_picked_over_albedo() {
+        let mut nrm = vec![0u8; 8 * 8 * 4];
+        for px in nrm.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[128, 130, 252, 255]);
+        }
+        let normal_img = TextureImage::new(8, 8, nrm).expect("normal");
+        assert!(is_likely_normal_map(&normal_img));
+
+        let mut alb = vec![0u8; 8 * 8 * 4];
+        for (i, px) in alb.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = (i * 3) as u8;
+            px.copy_from_slice(&[150u8.saturating_add(v % 40), 98, 65, 255]);
+        }
+        let albedo_img = TextureImage::new(8, 8, alb).expect("albedo");
+        assert!(!is_likely_normal_map(&albedo_img));
+
+        let chosen = pick_best_albedo_index(
+            &[normal_img, albedo_img],
+            &["house_normal.png".to_string(), "house_albedo.png".to_string()],
+        );
+        assert_eq!(chosen, 1);
+    }
+
+    #[test]
+    fn mtl_flag_stripping_handles_scale_and_quotes() {
+        assert_eq!(
+            extract_mtl_tex_path("-s 1 1 1 -o 0 0 0 fairytale_albedo.png"),
+            "fairytale_albedo.png"
+        );
+        assert_eq!(
+            extract_mtl_tex_path("-bm 0.5 \"my house color.png\""),
+            "my house color.png"
+        );
+        assert_eq!(extract_mtl_tex_path("plain_tex.png"), "plain_tex.png");
     }
 }
