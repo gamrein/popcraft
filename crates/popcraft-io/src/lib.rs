@@ -383,7 +383,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             pdf_escape(&pp.piece.label),
             pp.piece.id.0
         );
-        // Draw embedded texture image underneath cut & fold lines
+        // Draw embedded texture image(s) underneath cut & fold lines
         if let Some(ref slot) = pp.piece.texture_slot
             && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
             && let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot)
@@ -396,6 +396,18 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 p2,
                 "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
             );
+        }
+        for (slot, (tx, ty, tw, th)) in &pp.piece.extra_textures {
+            if let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == slot) {
+                let draw_left_pt = (px_off + tx) * MM_TO_PT;
+                let draw_bottom_pt = (py_top - ty - th) * MM_TO_PT;
+                let draw_width_pt = tw * MM_TO_PT;
+                let draw_height_pt = th * MM_TO_PT;
+                let _ = writeln!(
+                    p2,
+                    "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
+                );
+            }
         }
         for seg in &pp.piece.segments {
             match seg.kind {
