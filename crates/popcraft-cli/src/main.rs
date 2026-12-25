@@ -203,7 +203,20 @@ fn run_bake(obj_path: &Path, out_dir: &Path) {
         contour_back.len()
     );
 
-    let mut doc = Document::new("Märchenhaus 3D (180° Pop-Up)", CardSpec::default());
+    let card = CardSpec::default();
+    let img_garden = popcraft_io::bake_garden_spread_texture(
+        card.spread_width_mm(),
+        card.page_height_mm,
+        66.0,
+        54.0,
+        116.0,
+        640,
+        448,
+    );
+
+    let mut doc = Document::new("Märchenhaus 3D (180° Pop-Up)", card);
+    doc.set_texture("garden_base", encode_b64(&img_garden));
+    doc.set_base_texture("garden_base");
     doc.set_texture("house_front", encode_b64(&img_front));
     doc.set_texture("house_back", encode_b64(&img_back));
     doc.set_texture("house_left", encode_b64(&img_left));
