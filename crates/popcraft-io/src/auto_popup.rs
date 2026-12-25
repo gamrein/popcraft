@@ -165,25 +165,27 @@ fn generate_depth_slices_popup(
 
     let sz = model.size();
     let aspect_xy = (sz.x / sz.y.max(1e-6)).clamp(0.30, 4.0);
+    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.15, 4.5);
 
     // Guarantee every layer fits cleanly inside the folded card (width*0.5 + depth <= page_w - 6)
     let max_depth = 34.0_f64.min(card.page_width_mm * 0.25);
     let max_w = ((card.page_width_mm - max_depth - 8.0) * 2.0).min(136.0);
-    let max_h = card.page_height_mm - 56.0;
+    let max_spine = (card.page_height_mm - 24.0).max(40.0);
 
     // Match pixel canvas aspect ratio exactly to panel mm aspect ratio (zero squishing!)
     let tex_w = 512u32;
     let tex_h = ((f64::from(tex_w) / aspect_xy).round() as u32).clamp(96, 512);
     let exact_aspect = f64::from(tex_w) / f64::from(tex_h);
 
-    let (plane_w, plane_h) = if max_w / exact_aspect <= max_h {
-        (max_w, max_w / exact_aspect)
-    } else {
-        (max_h * exact_aspect, max_h)
-    };
+    // Uniform 3D scaling across ALL three axes (X = width, Y = height, Z = spine depth)
+    // so long models (e.g. cars, trains, ships) never have their depth squished.
+    // Flat-fold bound requires: y_front + y_span + plane_h <= card.page_height_mm
+    let plane_w_from_spine = max_spine / (depth_ratio + 1.0 / exact_aspect);
+    let plane_w = max_w.min(plane_w_from_spine).max(24.0);
+    let plane_h = plane_w / exact_aspect;
+    let y_span = (plane_w * depth_ratio).min((max_spine - plane_h).max(12.0));
 
-    let y_front = ((card.page_height_mm - plane_h) * 0.35).clamp(24.0, 68.0);
-    let y_span = (card.page_height_mm - plane_h - y_front - 14.0).clamp(18.0, 54.0);
+    let y_front = ((card.page_height_mm - (y_span + plane_h)) * 0.5).max(12.0);
     let overlap = 0.04_f64;
 
     let mut created_layers = 0usize;
@@ -313,7 +315,7 @@ fn generate_gable_house_popup(
     let sz = model.size();
     let front_aspect =
         (f64::from(img_front.width) / f64::from(img_front.height.max(1))).clamp(0.45, 3.8);
-    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.25, 1.80);
+    let depth_ratio = (sz.z / sz.x.max(1e-6)).clamp(0.20, 3.50);
 
     // Preserve exact front aspect ratio (uniform scaling only!) so circles/wheels never squish
     let mut width = (92.0_f64).min(card.page_width_mm * 0.72);
@@ -410,23 +412,67 @@ fn apply_base_card_style(
             doc.set_base_texture("base_spread");
         }
         BaseCardStyle::ModelTopDown => {
-            // Render orthographic top-down model footprint softly blended onto warm cardstock
-            let top_raw = render_ortho_view(model, OrthoView::TopPosY, 640, 448, 0.22, 0);
-            let mut rgba = vec![255u8; (640 * 448 * 4) as usize];
-            for i in 0..(640 * 448) {
-                let idx = i * 4;
-                let a = f64::from(top_raw.rgba[idx + 3]) / 255.0 * 0.32;
-                let bg = [244.0, 240.0, 230.0];
-                rgba[idx] = (f64::from(top_raw.rgba[idx]) * a + bg[0] * (1.0 - a)).round() as u8;
-                rgba[idx + 1] =
-                    (f64::from(top_raw.rgba[idx + 1]) * a + bg[1] * (1.0 - a)).round() as u8;
-                rgba[idx + 2] =
-                    (f64::from(top_raw.rgba[idx + 2]) * a + bg[2] * (1.0 - a)).round() as u8;
-                rgba[idx + 3] = 255;
+            // Render orthographic top-down model footprint aligned 1:1 with the pop-up mechanisms
+            let canvas_w = 640u32;
+            let canvas_h = 448u32;
+            let bg = [244u8, 240u8, 230u8];
+            let mut rgba = vec![255u8; (canvas_w * canvas_h * 4) as usize];
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[0] = bg[0];
+                px[1] = bg[1];
+                px[2] = bg[2];
+                px[3] = 255;
             }
+
+            let spread_w = doc.card.spread_width_mm().max(1.0);
+            let card_h = doc.card.page_height_mm.max(1.0);
+            let footprint_cols = ((footprint_w_mm / spread_w) * f64::from(canvas_w))
+                .round()
+                .clamp(16.0, f64::from(canvas_w)) as u32;
+            let footprint_rows = (((y_max_mm - y_min_mm).max(8.0) / card_h) * f64::from(canvas_h))
+                .round()
+                .clamp(16.0, f64::from(canvas_h)) as u32;
+
+            let top_raw = render_ortho_view(
+                model,
+                OrthoView::TopPosY,
+                footprint_cols,
+                footprint_rows,
+                0.0,
+                0,
+            );
+            let origin_col = (canvas_w.saturating_sub(footprint_cols)) / 2;
+            let origin_row = (((card_h - y_max_mm) / card_h) * f64::from(canvas_h))
+                .round()
+                .clamp(0.0, f64::from(canvas_h.saturating_sub(footprint_rows))) as u32;
+
+            for src_row in 0..footprint_rows {
+                let dst_row = origin_row + src_row;
+                if dst_row >= canvas_h {
+                    continue;
+                }
+                for src_col in 0..footprint_cols {
+                    let dst_col = origin_col + src_col;
+                    if dst_col >= canvas_w {
+                        continue;
+                    }
+                    let s_idx = ((src_row * footprint_cols + src_col) * 4) as usize;
+                    let a = f64::from(top_raw.rgba[s_idx + 3]) / 255.0 * 0.35;
+                    if a <= 0.001 {
+                        continue;
+                    }
+                    let d_idx = ((dst_row * canvas_w + dst_col) * 4) as usize;
+                    for c in 0..3 {
+                        rgba[d_idx + c] =
+                            (f64::from(top_raw.rgba[s_idx + c]) * a + f64::from(bg[c]) * (1.0 - a))
+                                .round() as u8;
+                    }
+                }
+            }
+
             let img = TextureImage {
-                width: 640,
-                height: 448,
+                width: canvas_w,
+                height: canvas_h,
                 rgba,
             };
             doc.set_texture("base_spread", encode_b64(&img));
@@ -546,5 +592,45 @@ mod tests {
         } else {
             panic!("expected GableHouse");
         }
+    }
+
+    #[test]
+    fn long_car_preserves_true_3d_depth_span() {
+        let mut model = synthetic_cube_model();
+        // Long sports car facing front: X=1.0 (width), Y=0.55 (height), Z=2.2 (length/depth)
+        for tri in &mut model.tris {
+            for v in &mut tri.verts {
+                v.x *= 0.5;
+                v.y *= 0.55 / 1.5;
+                v.z *= 2.2 / 1.8;
+            }
+        }
+        model.recompute_bounds();
+
+        let opts = AutoPopupOptions {
+            title: "Long Sports Car".to_string(),
+            mode: AutoPopupMode::DepthSlices { layers: 3 },
+            base_style: BaseCardStyle::ModelTopDown,
+            ..AutoPopupOptions::default()
+        };
+        let res = generate_popup_from_model(&model, &opts);
+        assert!(res.doc.validate().is_empty(), "must fold flat with no issues");
+
+        let mut ys = Vec::new();
+        let mut w_mm = 0.0_f64;
+        for m in &res.doc.mechanisms {
+            if let MechanismKind::FloatingPlane { y_origin, width, .. } = m.kind {
+                ys.push(y_origin);
+                w_mm = width;
+            }
+        }
+        assert!(ys.len() >= 2);
+        let y_span = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let actual_depth_ratio = y_span / w_mm;
+        assert!(
+            (actual_depth_ratio - 2.2).abs() < 0.15,
+            "depth/width ratio should stay ~2.2, got {actual_depth_ratio:.2} (y_span={y_span:.1}, w={w_mm:.1})"
+        );
     }
 }
