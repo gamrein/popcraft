@@ -258,6 +258,9 @@ impl Mechanism {
                     wall_col.g.saturating_add(24),
                     wall_col.b.saturating_add(24),
                 );
+                let left_slot = self.texture_slot.as_ref().map(|p| format!("{p}_left"));
+                let right_slot = self.texture_slot.as_ref().map(|p| format!("{p}_right"));
+                let top_slot = self.texture_slot.as_ref().map(|p| format!("{p}_top"));
                 // Left riser wall
                 panels.push(Panel3D {
                     vertices: vec![s0.left_base, s0.left_top, s1.left_top, s1.left_base],
@@ -265,8 +268,17 @@ impl Mechanism {
                     label: format!("{} L-Wand", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if left_slot.is_some() {
+                        vec![
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(0.0, 1.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: left_slot,
                 });
                 // Left top deck
                 panels.push(Panel3D {
@@ -275,8 +287,17 @@ impl Mechanism {
                     label: format!("{} L-Deck", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if top_slot.is_some() {
+                        vec![
+                            Vec2::new(0.0, 1.0),
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(0.5, 0.0),
+                            Vec2::new(0.0, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: top_slot.clone(),
                 });
                 // Right top deck
                 panels.push(Panel3D {
@@ -285,8 +306,17 @@ impl Mechanism {
                     label: format!("{} R-Deck", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if top_slot.is_some() {
+                        vec![
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                            Vec2::new(0.5, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: top_slot,
                 });
                 // Right riser wall
                 panels.push(Panel3D {
@@ -295,8 +325,17 @@ impl Mechanism {
                     label: format!("{} R-Wand", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if right_slot.is_some() {
+                        vec![
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(0.0, 1.0),
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: right_slot,
                 });
             }
             MechanismKind::ParallelTent {
@@ -312,14 +351,25 @@ impl Mechanism {
                     self.color.g.saturating_sub(18),
                     self.color.b.saturating_sub(18),
                 );
+                let left_slot = self.texture_slot.as_ref().map(|p| format!("{p}_left"));
+                let right_slot = self.texture_slot.as_ref().map(|p| format!("{p}_right"));
                 panels.push(Panel3D {
                     vertices: vec![s0.left_base, s0.apex, s1.apex, s1.left_base],
                     color: self.color,
                     label: format!("{} L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if left_slot.is_some() {
+                        vec![
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(0.0, 1.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: left_slot,
                 });
                 panels.push(Panel3D {
                     vertices: vec![s0.apex, s0.right_base, s1.right_base, s1.apex],
@@ -327,8 +377,17 @@ impl Mechanism {
                     label: format!("{} R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    uvs: if right_slot.is_some() {
+                        vec![
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(0.0, 1.0),
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(1.0, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    texture_slot: right_slot,
                 });
             }
             MechanismKind::VFold {
@@ -349,14 +408,23 @@ impl Mechanism {
                     self.color.g.saturating_sub(20),
                     self.color.b.saturating_sub(20),
                 );
+                let has_tex = self.texture_slot.is_some();
                 panels.push(Panel3D {
                     vertices: vec![s.origin, s.left_glue_end, s.center_fold_end],
                     color: self.color,
                     label: format!("{} L", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    texture_slot: self.texture_slot.clone(),
+                    uvs: if has_tex {
+                        vec![
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(0.0, 0.0),
+                            Vec2::new(0.5, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
                 });
                 panels.push(Panel3D {
                     vertices: vec![s.origin, s.center_fold_end, s.right_glue_end],
@@ -364,8 +432,16 @@ impl Mechanism {
                     label: format!("{} R", self.name),
                     is_base_page: false,
                     mechanism_id: Some(self.id),
-                    texture_slot: None,
-                    uvs: Vec::new(),
+                    texture_slot: self.texture_slot.clone(),
+                    uvs: if has_tex {
+                        vec![
+                            Vec2::new(0.5, 1.0),
+                            Vec2::new(0.5, 0.0),
+                            Vec2::new(1.0, 0.0),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
             MechanismKind::AsymmetricVFold {
@@ -826,6 +902,37 @@ impl Mechanism {
                 annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
                 annotations.push((Vec2::new(x5 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
 
+                let extra_textures = if let Some(ref prefix) = self.texture_slot {
+                    vec![
+                        TexturePlacement2D {
+                            slot: format!("{prefix}_left"),
+                            x: x1,
+                            y: 0.0,
+                            w: height,
+                            h,
+                            rot_quarters: 1,
+                        },
+                        TexturePlacement2D {
+                            slot: format!("{prefix}_top"),
+                            x: x2,
+                            y: 0.0,
+                            w: depth * 2.0,
+                            h,
+                            rot_quarters: 0,
+                        },
+                        TexturePlacement2D {
+                            slot: format!("{prefix}_right"),
+                            x: x4,
+                            y: 0.0,
+                            w: height,
+                            h,
+                            rot_quarters: 3,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
@@ -837,7 +944,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
-                    extra_textures: Vec::new(),
+                    extra_textures,
                     glue_tab_fills: Vec::new(),
                 }
             }
@@ -865,6 +972,29 @@ impl Mechanism {
                 annotations.push((Vec2::new(x1 * 0.5, h * 0.5), format!("{}L", self.id.0)));
                 annotations.push((Vec2::new(x3 + tab_w * 0.5, h * 0.5), format!("{}R", self.id.0)));
 
+                let extra_textures = if let Some(ref prefix) = self.texture_slot {
+                    vec![
+                        TexturePlacement2D {
+                            slot: format!("{prefix}_left"),
+                            x: x1,
+                            y: 0.0,
+                            w: panel_len,
+                            h,
+                            rot_quarters: 1,
+                        },
+                        TexturePlacement2D {
+                            slot: format!("{prefix}_right"),
+                            x: x2,
+                            y: 0.0,
+                            w: panel_len,
+                            h,
+                            rot_quarters: 3,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
@@ -876,7 +1006,7 @@ impl Mechanism {
                     embedded_targets: Vec::new(),
                     texture_slot: None,
                     texture_rect: None,
-                    extra_textures: Vec::new(),
+                    extra_textures,
                     glue_tab_fills: Vec::new(),
                 }
             }
@@ -935,6 +1065,11 @@ impl Mechanism {
                 annotations.push(((lt0s + lt1s + a + le) * 0.25, format!("{}L", self.id.0)));
                 annotations.push(((rt0s + rt1s + a + re) * 0.25, format!("{}R", self.id.0)));
 
+                let tex_rect = self
+                    .texture_slot
+                    .as_ref()
+                    .map(|_| (le.x, a.y, (re.x - le.x).max(1.0), (ce.y - a.y).max(1.0)));
+
                 CutPiece2D {
                     id: self.id,
                     label: self.name.clone(),
@@ -944,8 +1079,8 @@ impl Mechanism {
                     segments,
                     annotations,
                     embedded_targets: Vec::new(),
-                    texture_slot: None,
-                    texture_rect: None,
+                    texture_slot: self.texture_slot.clone(),
+                    texture_rect: tex_rect,
                     extra_textures: Vec::new(),
                     glue_tab_fills: Vec::new(),
                 }

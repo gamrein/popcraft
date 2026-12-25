@@ -26,6 +26,9 @@ pub enum AutoPopupMode {
     /// Interlocking cross/layered model: `layers` (`2..=5`) transverse depth slices
     /// framed by longitudinal left & right `SideWall` profiles for full 360° volume.
     CrossSlices { layers: usize },
+    /// Automatic 3D primitive fitting assigning `Box-Fold`, `Step-Fold`, `Tent-Fold`,
+    /// and `V-Fold` mechanisms with sub-volume textures and nested roofs (Ruiz et al. 2014).
+    MultiStyle,
     /// 3D flat-folding GableHouse with automatic wall/roof proportion analysis.
     GableHouse,
     /// Heuristic auto-selection between `GableHouse` and `DepthSlices`.
@@ -112,6 +115,7 @@ pub fn generate_popup_from_model(
         AutoPopupMode::CrossSlices { layers } => {
             generate_depth_slices_popup_inner(&model, opts, layers.clamp(2, 5), true)
         }
+        AutoPopupMode::MultiStyle => crate::multi_style::generate_multi_style_popup(&model, opts),
         AutoPopupMode::Auto => unreachable!(),
     }
 }
@@ -482,7 +486,7 @@ fn generate_gable_house_popup(
     }
 }
 
-fn apply_base_card_style(
+pub(crate) fn apply_base_card_style(
     doc: &mut Document,
     model: &TexturedModel,
     style: BaseCardStyle,

@@ -4,6 +4,7 @@ pub mod deflate;
 pub mod error;
 pub mod image_codec;
 pub mod model_loader;
+pub mod multi_style;
 pub mod popup_baker;
 pub mod project;
 pub mod texture;
@@ -14,6 +15,7 @@ pub use auto_popup::{
 pub use contour::extract_alpha_contour;
 pub use error::IoError;
 pub use model_loader::{load_from_glb_bytes, load_from_zip_bytes, load_textured_model};
+pub use multi_style::{PrimitiveStyle, generate_multi_style_popup};
 pub use popup_baker::{
     OrthoView, TexturedModel, bake_cozy_interior_texture, bake_garden_spread_texture,
     load_textured_obj, punch_cutout_windows, render_ortho_depth_slice, render_ortho_view,
@@ -426,6 +428,14 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             }
             let _ = writeln!(p2, "h f");
         }
+        let mech_beta_deg = doc
+            .mechanisms
+            .iter()
+            .find(|m| m.id == pp.piece.id)
+            .and_then(|m| match m.kind {
+                MechanismKind::VFold { beta_deg, .. } => Some(beta_deg),
+                _ => None,
+            });
         // Draw embedded texture image(s) underneath cut & fold lines
         if let Some(ref slot) = pp.piece.texture_slot
             && let Some((tx, ty, tw, th)) = pp.piece.texture_rect
@@ -435,10 +445,28 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             let draw_bottom_pt = (py_top - ty - th) * MM_TO_PT;
             let draw_width_pt = tw * MM_TO_PT;
             let draw_height_pt = th * MM_TO_PT;
-            let _ = writeln!(
-                p2,
-                "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
-            );
+            if let Some(beta_deg) = mech_beta_deg {
+                let cb = beta_deg.to_radians().clamp(0.1, 1.45).cos();
+                let apex_x = (px_off + tx + tw * 0.5) * MM_TO_PT;
+                let apex_y = (py_top - ty) * MM_TO_PT;
+                let left_x = draw_left_pt;
+                let side_y = (py_top - (ty + th * cb)) * MM_TO_PT;
+                let bot_y = draw_bottom_pt;
+                let right_x = draw_left_pt + draw_width_pt;
+                let _ = writeln!(
+                    p2,
+                    "q {apex_x:.2} {apex_y:.2} m {left_x:.2} {side_y:.2} l {apex_x:.2} {bot_y:.2} l {right_x:.2} {side_y:.2} l h W n"
+                );
+                let _ = writeln!(
+                    p2,
+                    "{draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
+                );
+            } else {
+                let _ = writeln!(
+                    p2,
+                    "q {draw_width_pt:.2} 0 0 {draw_height_pt:.2} {draw_left_pt:.2} {draw_bottom_pt:.2} cm /{key} Do Q"
+                );
+            }
         }
         for tp in &pp.piece.extra_textures {
             if let Some((_, key, _, _, _)) = pdf_images.iter().find(|(s, _, _, _, _)| s == &tp.slot)
@@ -447,13 +475,9 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 let bottom = (py_top - tp.y - tp.h) * MM_TO_PT;
                 let width_pt = tp.w * MM_TO_PT;
                 let height_pt = tp.h * MM_TO_PT;
-                let cm = match tp.rot_quarters % 4 {
-                    1 => format!("0 {:.2} {width_pt:.2} 0 {left:.2} {:.2}", -height_pt, bottom + height_pt),
-                    2 => format!("{:.2} 0 0 {:.2} {:.2} {:.2}", -width_pt, -height_pt, left + width_pt, bottom + height_pt),
-                    3 => format!("0 {height_pt:.2} {:.2} 0 {:.2} {bottom:.2}", -width_pt, left + width_pt),
-                    _ => format!("{width_pt:.2} 0 0 {height_pt:.2} {left:.2} {bottom:.2}"),
-                };
-                let _ = writeln!(p2, "q {cm} cm /{key} Do Q");
+                let [m00, m01, m10, m11, shift_x, shift_y] =
+                    pdf_image_matrix(tp.rot_quarters, left, bottom, width_pt, height_pt);
+                let _ = writeln!(p2, "q {m00:.2} {m01:.2} {m10:.2} {m11:.2} {shift_x:.2} {shift_y:.2} cm /{key} Do Q");
             }
         }
         for seg in &pp.piece.segments {
@@ -530,10 +554,22 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             .mechanisms
             .iter()
             .any(|m| matches!(m.kind, MechanismKind::SideWall { .. }));
+    let has_multi_style = !has_gable
+        && doc.mechanisms.iter().any(|m| {
+            matches!(
+                m.kind,
+                MechanismKind::ParallelBox { .. }
+                    | MechanismKind::ParallelTent { .. }
+                    | MechanismKind::VFold { .. }
+                    | MechanismKind::AsymmetricVFold { .. }
+            )
+        });
     let p2_legend = if has_gable {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R Grundkarte, FL/FR/RL/RR Giebel, IL/IR Innenraum"
     } else if has_cross_model {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | 1L/1R..NL/NR: Quer-Ebenen | Seitenprofil L/R: Aussenflanken"
+    } else if has_multi_style {
+        "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Box-/Step-/Tent-/V-Fold (Montage: [auf #X] = auf Oberdeck)"
     } else {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R hinten .. NL/NR vorne (passend zu Seite 1)"
     };
@@ -624,16 +660,30 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             } else if let Some((_, key, _, _, _)) =
                 pdf_images.iter().find(|(s, _, _, _, _)| s == &tp.slot)
             {
-                let right = mirror_x(px_off + tp.x);
+                let left = (px_off + tp.x) * MM_TO_PT;
                 let bottom = (py_top - tp.y - tp.h) * MM_TO_PT;
                 let width_pt = tp.w * MM_TO_PT;
                 let height_pt = tp.h * MM_TO_PT;
+                let [m00, m01, m10, m11, shift_x, shift_y] =
+                    pdf_image_matrix(tp.rot_quarters, left, bottom, width_pt, height_pt);
+                let sheet_width_pt = sheet_width_mm * MM_TO_PT;
                 let _ = writeln!(
                     p3,
-                    "q -{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
+                    "q {:.2} {m01:.2} {:.2} {m11:.2} {:.2} {shift_y:.2} cm /{key} Do Q",
+                    -m00,
+                    -m10,
+                    sheet_width_pt - shift_x
                 );
             }
         }
+        let mech_beta_deg = doc
+            .mechanisms
+            .iter()
+            .find(|m| m.id == pp.piece.id)
+            .and_then(|m| match m.kind {
+                MechanismKind::VFold { beta_deg, .. } => Some(beta_deg),
+                _ => None,
+            });
         if let Some((tx, ty, tw, th)) = pp.piece.texture_rect {
             let drew_mirrored_img = if !has_gable
                 && let Some(ref slot) = pp.piece.texture_slot
@@ -643,10 +693,27 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
                 let bottom = (py_top - ty - th) * MM_TO_PT;
                 let width_pt = tw * MM_TO_PT;
                 let height_pt = th * MM_TO_PT;
-                let _ = writeln!(
-                    p3,
-                    "q -{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
-                );
+                if let Some(beta_deg) = mech_beta_deg {
+                    let cb = beta_deg.to_radians().clamp(0.1, 1.45).cos();
+                    let apex_x = mirror_x(px_off + tx + tw * 0.5);
+                    let apex_y = (py_top - ty) * MM_TO_PT;
+                    let left_x = right - width_pt;
+                    let side_y = (py_top - (ty + th * cb)) * MM_TO_PT;
+                    let bot_y = bottom;
+                    let _ = writeln!(
+                        p3,
+                        "q {apex_x:.2} {apex_y:.2} m {left_x:.2} {side_y:.2} l {apex_x:.2} {bot_y:.2} l {right:.2} {side_y:.2} l h W n"
+                    );
+                    let _ = writeln!(
+                        p3,
+                        "-{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
+                    );
+                } else {
+                    let _ = writeln!(
+                        p3,
+                        "q -{width_pt:.2} 0 0 {height_pt:.2} {right:.2} {bottom:.2} cm /{key} Do Q"
+                    );
+                }
                 true
             } else {
                 false
@@ -785,6 +852,16 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
         .filter(|m| matches!(m.kind, MechanismKind::SideWall { .. }))
         .count();
     let has_cross_model = slice_count > 0 && side_wall_count > 0;
+    let has_multi_style = !has_gable
+        && doc.mechanisms.iter().any(|m| {
+            matches!(
+                m.kind,
+                MechanismKind::ParallelBox { .. }
+                    | MechanismKind::ParallelTent { .. }
+                    | MechanismKind::VFold { .. }
+                    | MechanismKind::AsymmetricVFold { .. }
+            )
+        });
 
     let steps: Vec<(&str, String, String)> = if has_gable {
         vec![
@@ -850,6 +927,39 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 "6. Trocknen & 180°-Klapp-Test",
                 "2-3 Minuten trocknen lassen. Grundkarte langsam entlang der Mittelfalz schliessen und öffnen:".to_string(),
                 "Alle Quer-Ebenen und Seitenprofile falten synchron flach und zeigen bei 180° volles 3D-Volumen.".to_string(),
+            ),
+        ]
+    } else if has_multi_style {
+        vec![
+            (
+                "1. Drucken & Massstab prüfen",
+                "Seite 1 (Grundkarte) und Seite 2 (Box-/Step-/Tent-/V-Fold-Teile) im Massstab 100% auf".to_string(),
+                "200-250 g/m² Karton drucken. Optional Seite 3 gespiegelt als Duplex-Rückseite drucken.".to_string(),
+            ),
+            (
+                "2. Alle Falzlinien vorrillen",
+                "Vor dem Schneiden alle roten Bergfalze und blauen Talfalze mit Lineal und Falzbein".to_string(),
+                "anrillen - dadurch rasten Boxen, Stufen, Zeltdächer und V-Folds exakt bei 180° ein.".to_string(),
+            ),
+            (
+                "3. Volumen-Teile ausschneiden",
+                format!("Alle {} zerlegten Bauteile entlang der schwarzen Aussenkontur ausschneiden.", doc.mechanisms.len()),
+                "Optionale Fenster-/Klapptür-Ausschnitte öffnen (rote Scharnierlinie nicht durchschneiden).".to_string(),
+            ),
+            (
+                "4. Haupt-Mechanismen auf Grundkarte",
+                "Box-Fold / Step-Fold: Mittlere 3 Falze nach oben (Berg), Laschen L/R nach aussen (Tal).".to_string(),
+                "Von hinten nach vorne plan auf die zugehörigen Felder (z. B. 1L/1R) der Grundkarte kleben.".to_string(),
+            ),
+            (
+                "5. Aufgesetzte Dächer & V-Folds kleben",
+                "Bauteile mit Hinweis [auf #X] (z. B. Tent-Fold-Dächer) direkt auf die gestrichelten".to_string(),
+                "Zielfelder auf dem Oberdeck des jeweiligen Box-Folds kleben; V-Folds an die Mittelfalz setzen.".to_string(),
+            ),
+            (
+                "6. Trocknen & 180°-Klapp-Test",
+                "Kleber 2-3 Minuten anziehen lassen. Karte langsam schliessen und wieder öffnen: Alle".to_string(),
+                "Volumen-Primitive falten synchron flach und richten sich bei 180° mehrstufig auf.".to_string(),
             ),
         ]
     } else if slice_count > 0 {
@@ -1179,6 +1289,100 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             (mid_x - 4.5) * MM_TO_PT,
             (by0 - 7.5) * MM_TO_PT
         );
+    } else if has_multi_style {
+        // Multi-Style architectural cross-section showing Box-Fold, nested Tent-Fold, Step-Fold, and V-Fold
+        let _ = writeln!(
+            s,
+            "0.15 0.25 0.45 rg BT /F2 9.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+            (rx + 4.0) * MM_TO_PT,
+            (sy_top - 6.0) * MM_TO_PT,
+            pdf_escape("Aufbau-Schema: Multi-Style bei 180°")
+        );
+        let _ = writeln!(s, "0.25 0.40 0.72 RG 1.5 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l S",
+            (rx + 10.0) * MM_TO_PT,
+            base_y * MM_TO_PT,
+            (rx + rw - 10.0) * MM_TO_PT,
+            base_y * MM_TO_PT
+        );
+        // Box-Fold (left-center)
+        let bx0 = rx + 20.0;
+        let bx1 = rx + 50.0;
+        let bh = 18.0;
+        let _ = writeln!(s, "0.30 0.52 0.78 RG 1.6 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l S",
+            bx0 * MM_TO_PT,
+            base_y * MM_TO_PT,
+            bx0 * MM_TO_PT,
+            (base_y + bh) * MM_TO_PT,
+            bx1 * MM_TO_PT,
+            (base_y + bh) * MM_TO_PT,
+            bx1 * MM_TO_PT,
+            base_y * MM_TO_PT
+        );
+        // Nested Tent-Fold roof on top of Box-Fold
+        let _ = writeln!(s, "0.86 0.42 0.32 RG 1.6 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S",
+            (bx0 + 3.0) * MM_TO_PT,
+            (base_y + bh) * MM_TO_PT,
+            f64::midpoint(bx0, bx1) * MM_TO_PT,
+            (base_y + bh + 13.0) * MM_TO_PT,
+            (bx1 - 3.0) * MM_TO_PT,
+            (base_y + bh) * MM_TO_PT
+        );
+        // Step-Fold (middle-right low platform)
+        let sx0 = rx + 58.0;
+        let sx1 = rx + 78.0;
+        let sh_step = 10.0;
+        let _ = writeln!(s, "0.45 0.68 0.56 RG 1.6 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l S",
+            sx0 * MM_TO_PT,
+            base_y * MM_TO_PT,
+            sx0 * MM_TO_PT,
+            (base_y + sh_step) * MM_TO_PT,
+            sx1 * MM_TO_PT,
+            (base_y + sh_step) * MM_TO_PT,
+            sx1 * MM_TO_PT,
+            base_y * MM_TO_PT
+        );
+        // V-Fold (front wedge)
+        let vx0 = rx + 85.0;
+        let _ = writeln!(s, "0.86 0.66 0.25 RG 1.6 w [] 0 d");
+        let _ = writeln!(
+            s,
+            "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S",
+            vx0 * MM_TO_PT,
+            base_y * MM_TO_PT,
+            (vx0 + 10.0) * MM_TO_PT,
+            (base_y + 18.0) * MM_TO_PT,
+            (vx0 + 18.0) * MM_TO_PT,
+            base_y * MM_TO_PT
+        );
+        for (lx, ly, txt) in [
+            (bx0 + 6.0, base_y + 8.0, "Box-Fold"),
+            (bx0 + 5.5, base_y + bh + 15.0, "Tent-Fold"),
+            (sx0 + 1.0, base_y + sh_step + 2.5, "Step-Fold"),
+            (vx0 + 2.5, base_y + 20.0, "V-Fold"),
+            (bx0 + 4.0, base_y - 4.2, "1L / 1R"),
+            (sx0 + 3.0, base_y - 4.2, "2L / 2R"),
+            (vx0 + 2.0, base_y - 4.2, "3L / 3R"),
+        ] {
+            let _ = writeln!(
+                s,
+                "0.18 0.20 0.24 rg BT /F1 6.4 Tf {:.2} {:.2} Td ({}) Tj ET",
+                lx * MM_TO_PT,
+                ly * MM_TO_PT,
+                pdf_escape(txt)
+            );
+        }
     } else {
         // Layered side-profile schematic showing back-to-front order (1 = hinten .. N = vorne)
         let _ = writeln!(
@@ -1291,7 +1495,27 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
     );
     item_y -= 4.6;
     for m in doc.mechanisms.iter().take(7) {
+        let parent_tag = m
+            .parent
+            .map_or_else(String::new, |p| format!(" [auf #{}]", p.0));
         let dims = match m.kind {
+            MechanismKind::ParallelBox {
+                y_min,
+                y_max,
+                depth,
+                height,
+            } => format!(" ({:.0}x{height:.0} mm, T={depth:.0}){parent_tag}", y_max - y_min),
+            MechanismKind::ParallelTent {
+                y_min,
+                y_max,
+                panel_len,
+                ..
+            } => format!(" ({:.0}x{panel_len:.0} mm){parent_tag}", y_max - y_min),
+            MechanismKind::VFold {
+                y_origin,
+                length,
+                ..
+            } => format!(" (L={length:.0} mm, Y={y_origin:.0}){parent_tag}"),
             MechanismKind::FloatingPlane {
                 y_origin,
                 width,
@@ -1310,7 +1534,7 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 roof_height,
                 ..
             } => format!(" ({width:.0}x{:.0} mm)", wall_height + roof_height),
-            _ => String::new(),
+            MechanismKind::AsymmetricVFold { .. } => parent_tag,
         };
         let _ = writeln!(
             s,
@@ -1439,6 +1663,21 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn pdf_image_matrix(
+    rot_quarters: u8,
+    left: f64,
+    bottom: f64,
+    width_pt: f64,
+    height_pt: f64,
+) -> [f64; 6] {
+    match rot_quarters % 4 {
+        1 => [0.0, -height_pt, width_pt, 0.0, left, bottom + height_pt],
+        2 => [-width_pt, 0.0, 0.0, -height_pt, left + width_pt, bottom + height_pt],
+        3 => [0.0, height_pt, -width_pt, 0.0, left + width_pt, bottom],
+        _ => [width_pt, 0.0, 0.0, height_pt, left, bottom],
+    }
 }
 
 fn pdf_escape(s: &str) -> String {

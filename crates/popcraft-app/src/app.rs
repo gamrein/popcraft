@@ -20,6 +20,7 @@ use popcraft_viewport::{Camera3D, build_sorted_render_polys};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImportModeChoice {
     Auto,
+    MultiStyle,
     DepthSlices,
     CrossSlices,
     GableHouse,
@@ -274,6 +275,7 @@ impl PopCraftApp {
         };
         let mode = match self.import_state.mode {
             ImportModeChoice::Auto => AutoPopupMode::Auto,
+            ImportModeChoice::MultiStyle => AutoPopupMode::MultiStyle,
             ImportModeChoice::DepthSlices => AutoPopupMode::DepthSlices {
                 layers: self.import_state.layers.clamp(2, 5),
             },
@@ -437,6 +439,16 @@ impl PopCraftApp {
                     if ui
                         .selectable_value(
                             &mut self.import_state.mode,
+                            ImportModeChoice::MultiStyle,
+                            "Multi-Style",
+                        )
+                        .changed()
+                    {
+                        rebake = true;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.import_state.mode,
                             ImportModeChoice::DepthSlices,
                             "Tiefen-Kulisse",
                         )
@@ -466,13 +478,17 @@ impl PopCraftApp {
                     }
                 });
 
-                if self.import_state.mode != ImportModeChoice::GableHouse
-                    && ui
-                        .add(
-                            egui::Slider::new(&mut self.import_state.layers, 2..=5)
-                                .text("Tiefen-Ebenen"),
-                        )
-                        .changed()
+                if matches!(
+                    self.import_state.mode,
+                    ImportModeChoice::Auto
+                        | ImportModeChoice::DepthSlices
+                        | ImportModeChoice::CrossSlices
+                ) && ui
+                    .add(
+                        egui::Slider::new(&mut self.import_state.layers, 2..=5)
+                            .text("Tiefen-Ebenen"),
+                    )
+                    .changed()
                 {
                     rebake = true;
                 }

@@ -41,7 +41,7 @@ fn main() {
         "import" => {
             let Some(model_arg) = args.get(2) else {
                 eprintln!(
-                    "Usage: popcraft-cli import <model.obj|model.glb|model.zip> [output_dir=examples/imported] [--mode auto|slices|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+                    "Usage: popcraft-cli import <model.obj|model.glb|model.zip> [output_dir=examples/imported] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
                 );
                 process::exit(1);
             };
@@ -55,7 +55,7 @@ fn main() {
             println!("  popcraft-cli preview [angle_deg=135] [output.svg]");
             println!("  popcraft-cli bake <model.obj> [output_dir=examples]");
             println!(
-                "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|slices|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
+                "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz] [--base top|meadow|neutral]"
             );
         }
     }
@@ -365,6 +365,7 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
                     mode = match val.as_str() {
                         "slices" => AutoPopupMode::DepthSlices { layers },
                         "cross" => AutoPopupMode::CrossSlices { layers },
+                        "multi" => AutoPopupMode::MultiStyle,
                         "house" => AutoPopupMode::GableHouse,
                         _ => AutoPopupMode::Auto,
                     };
