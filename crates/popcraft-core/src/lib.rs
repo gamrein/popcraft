@@ -1678,6 +1678,25 @@ impl Document {
         self.cutouts.push(cutout);
     }
 
+    /// Removes the cutout at `index`, returning it if it existed.
+    pub fn remove_cutout(&mut self, index: usize) -> Option<PanelCutout> {
+        if index < self.cutouts.len() {
+            Some(self.cutouts.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Replaces the cutout at `index`, returning `true` when updated.
+    pub fn update_cutout(&mut self, index: usize, cutout: PanelCutout) -> bool {
+        if let Some(existing) = self.cutouts.get_mut(index) {
+            *existing = cutout;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Returns all window/door cutouts registered for `slot`.
     pub fn cutouts_for(&self, slot: &str) -> Vec<&PanelCutout> {
         self.cutouts.iter().filter(|c| c.slot == slot).collect()
@@ -2558,7 +2577,7 @@ fn extract_upper_arc_mm(
 
 /// Maps a normalized UV point `(u, v)` into local mm coordinates inside a `TexturePlacement2D`
 /// (accounting for `rot_quarters` clockwise quarter-turns).
-fn uv_to_placement_mm(u: f64, v: f64, tp: &TexturePlacement2D) -> Vec2 {
+pub fn uv_to_placement_mm(u: f64, v: f64, tp: &TexturePlacement2D) -> Vec2 {
     let (rx, ry) = match tp.rot_quarters % 4 {
         1 => (1.0 - v, u),
         2 => (1.0 - u, 1.0 - v),
@@ -2566,6 +2585,20 @@ fn uv_to_placement_mm(u: f64, v: f64, tp: &TexturePlacement2D) -> Vec2 {
         _ => (u, v),
     };
     Vec2::new(tp.x + rx * tp.w, tp.y + ry * tp.h)
+}
+
+/// Inverse of [`uv_to_placement_mm`]: maps local mm coordinates inside a `TexturePlacement2D`
+/// back into normalized `[0..=1]` top-down UV coordinates (accounting for `rot_quarters`).
+pub fn placement_mm_to_uv(pos: Vec2, tp: &TexturePlacement2D) -> Vec2 {
+    let rx = (pos.x - tp.x) / tp.w.max(1e-9);
+    let ry = (pos.y - tp.y) / tp.h.max(1e-9);
+    let (u, v) = match tp.rot_quarters % 4 {
+        1 => (ry, 1.0 - rx),
+        2 => (1.0 - rx, 1.0 - ry),
+        3 => (1.0 - ry, rx),
+        _ => (rx, ry),
+    };
+    Vec2::new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
 }
 
 /// Emits cut (and optional left-hinge Mountain fold) segments for an interior window or door cutout.
@@ -2632,6 +2665,16 @@ pub enum Command {
     RemoveMechanism {
         id: MechanismId,
     },
+    AddCutout {
+        cutout: PanelCutout,
+    },
+    UpdateCutout {
+        index: usize,
+        cutout: PanelCutout,
+    },
+    RemoveCutout {
+        index: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -2667,6 +2710,15 @@ impl CommandEngine {
             }
             Command::RemoveMechanism { id } => {
                 self.doc.remove_mechanism(id);
+            }
+            Command::AddCutout { cutout } => {
+                self.doc.add_cutout(cutout);
+            }
+            Command::UpdateCutout { index, cutout } => {
+                self.doc.update_cutout(index, cutout);
+            }
+            Command::RemoveCutout { index } => {
+                self.doc.remove_cutout(index);
             }
         }
     }
@@ -2963,5 +3015,74 @@ mod tests {
             cut_count > 22,
             "expected custom die-cut contour segments to replace straight roof slopes (cut_count={cut_count})"
         );
+    }
+
+    #[test]
+    fn placement_mm_to_uv_inverts_all_rotations() {
+        for rot in 0..4u8 {
+            let tp = TexturePlacement2D {
+                slot: "panel".to_string(),
+                x: 12.5,
+                y: 28.0,
+                w: 42.0,
+                h: 64.0,
+                rot_quarters: rot,
+            };
+            for (u, v) in [(0.15, 0.25), (0.72, 0.81), (0.5, 0.12)] {
+                let mm = uv_to_placement_mm(u, v, &tp);
+                let inv = placement_mm_to_uv(mm, &tp);
+                assert!(
+                    (inv.x - u).abs() < 1e-9 && (inv.y - v).abs() < 1e-9,
+                    "rot={rot}: expected ({u}, {v}), got ({}, {})",
+                    inv.x,
+                    inv.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cutout_commands_support_undo_and_redo() {
+        let mut engine = CommandEngine::new(Document::sample_stage_card());
+        let cut = PanelCutout {
+            slot: "slice_1".to_string(),
+            u0: 0.2,
+            v0: 0.3,
+            u1: 0.45,
+            v1: 0.7,
+            arched: true,
+            hinged_left: true,
+            label: "Tür 1".to_string(),
+        };
+        engine.execute(Command::AddCutout { cutout: cut.clone() });
+        assert_eq!(engine.doc.cutouts.len(), 1);
+        assert_eq!(engine.doc.cutouts[0].label, "Tür 1");
+
+        let mut updated = cut.clone();
+        updated.arched = false;
+        updated.label = "Fenster 1".to_string();
+        engine.execute(Command::UpdateCutout {
+            index: 0,
+            cutout: updated,
+        });
+        assert!(!engine.doc.cutouts[0].arched);
+        assert_eq!(engine.doc.cutouts[0].label, "Fenster 1");
+
+        engine.execute(Command::RemoveCutout { index: 0 });
+        assert_eq!(engine.doc.cutouts, []);
+
+        assert!(engine.undo());
+        assert_eq!(engine.doc.cutouts.len(), 1);
+        assert_eq!(engine.doc.cutouts[0].label, "Fenster 1");
+
+        assert!(engine.undo());
+        assert_eq!(engine.doc.cutouts[0].label, "Tür 1");
+        assert!(engine.doc.cutouts[0].arched);
+
+        assert!(engine.undo());
+        assert_eq!(engine.doc.cutouts, []);
+
+        assert!(engine.redo());
+        assert_eq!(engine.doc.cutouts.len(), 1);
     }
 }
