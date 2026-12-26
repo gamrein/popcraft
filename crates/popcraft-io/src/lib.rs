@@ -3,6 +3,7 @@ pub mod contour;
 pub mod deflate;
 pub mod error;
 pub mod image_codec;
+pub mod layered_png;
 pub mod model_loader;
 pub mod multi_style;
 pub mod popup_baker;
@@ -13,8 +14,14 @@ pub use auto_popup::{
     AutoPopupMode, AutoPopupOptions, AutoPopupResult, BaseCardStyle, detect_is_z_up,
     generate_popup_from_model,
 };
-pub use contour::extract_alpha_contour;
+pub use contour::{
+    AlphaContourSet, extract_alpha_contour, extract_alpha_contours_with_holes, offset_alpha_mask,
+};
 pub use error::IoError;
+pub use layered_png::{
+    LayeredPngOptions, LayeredPngResult, append_png_layer_to_document,
+    generate_popup_from_png_files, generate_popup_from_png_images,
+};
 pub use model_loader::{load_from_glb_bytes, load_from_zip_bytes, load_textured_model};
 pub use multi_style::{PrimitiveStyle, generate_multi_style_popup};
 pub use popup_baker::{
@@ -846,7 +853,12 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
     let slice_count = doc
         .mechanisms
         .iter()
-        .filter(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
+        .filter(|m| {
+            matches!(
+                m.kind,
+                MechanismKind::FloatingPlane { .. } | MechanismKind::TunnelFrame { .. }
+            )
+        })
         .count();
     let side_wall_count = doc
         .mechanisms
@@ -1553,6 +1565,16 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 height,
                 ..
             } => format!(" ({width:.0}x{height:.0} mm, Y={y_origin:.0})"),
+            MechanismKind::TunnelFrame {
+                y_origin,
+                width,
+                height,
+                arched,
+                ..
+            } => format!(
+                " ({width:.0}x{height:.0} mm, {}, Y={y_origin:.0})",
+                if arched { "Bogen" } else { "Rahmen" }
+            ),
             MechanismKind::SideWall {
                 y_min,
                 y_max,

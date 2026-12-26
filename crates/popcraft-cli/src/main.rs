@@ -1,8 +1,9 @@
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, Severity};
 use popcraft_io::{
-    AutoPopupMode, AutoPopupOptions, BaseCardStyle, OrthoView, detect_is_z_up,
-    generate_popup_from_model, load_textured_model, load_textured_obj, write_contact_sheet_png,
-    write_pdf, write_project, write_svg, write_textured_popup_pdf,
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, LayeredPngOptions, OrthoView, detect_is_z_up,
+    generate_popup_from_model, generate_popup_from_png_files, load_textured_model,
+    load_textured_obj, write_contact_sheet_png, write_pdf, write_project, write_svg,
+    write_textured_popup_pdf,
 };
 use popcraft_viewport::{Camera3D, render_3d_preview_svg};
 use std::env;
@@ -68,6 +69,15 @@ fn main() {
             };
             run_import(Path::new(model_arg), &args[3..]);
         }
+        "layer" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--offset-mm 1.5] [--tunnel]"
+                );
+                process::exit(1);
+            }
+            run_layer(&args[2..]);
+        }
         _ => {
             println!("PopCraft CLI (180° Pop-Up Paper Engineering)");
             println!("Usage:");
@@ -77,6 +87,9 @@ fn main() {
             println!("  popcraft-cli bake <model.obj> [output_dir=examples]");
             println!(
                 "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz|--auto-up] [--base top|meadow|neutral]"
+            );
+            println!(
+                "  popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--offset-mm 1.5] [--tunnel]"
             );
         }
     }
@@ -531,6 +544,118 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
         "Modus: {} ({} Ebene(n)) | Validierung: {} Hinweise | Kollisionen: {}",
         mode_label_de(res.chosen_mode),
         res.layer_count,
+        issues.len(),
+        collisions.len()
+    );
+    for issue in &issues {
+        let tag = match issue.severity {
+            Severity::Warning => "WARNUNG",
+            Severity::Error => "FEHLER",
+        };
+        println!("  [{tag}] #{}: {}", issue.mechanism_id.0, issue.message);
+    }
+    for col in &collisions {
+        println!("  [KOLLISION] {}", col.message);
+    }
+    println!("Projekt gespeichert: {}", proj_path.display());
+    println!("4-Seiten 1:1-PDF:    {}", pdf_path.display());
+    println!("Plotter-SVG:         {}", svg_path.display());
+}
+
+fn run_layer(args: &[String]) {
+    let mut paths: Vec<&Path> = Vec::new();
+    let mut out_dir_str = "examples/layered".to_string();
+    let mut offset_mm = 1.5_f64;
+    let mut include_side_walls = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--out" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --out");
+                    process::exit(1);
+                };
+                out_dir_str.clone_from(val);
+                i += 1;
+            }
+            "--offset-mm" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --offset-mm (z. B. 1.5)");
+                    process::exit(1);
+                };
+                let Ok(v) = val.parse::<f64>() else {
+                    eprintln!("Ungültige Zahl für --offset-mm: '{val}'");
+                    process::exit(1);
+                };
+                offset_mm = v.clamp(0.0, 8.0);
+                i += 1;
+            }
+            "--tunnel" => {
+                include_side_walls = true;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Unbekannte Option: '{other}'");
+                process::exit(1);
+            }
+            other => {
+                paths.push(Path::new(other));
+            }
+        }
+        i += 1;
+    }
+
+    if paths.is_empty() {
+        eprintln!("Bitte mindestens eine PNG/BMP/PPM-Bilddatei angeben.");
+        process::exit(1);
+    }
+
+    let title = if include_side_walls {
+        "PopCraft Tunnel-Buch (180°)".to_string()
+    } else {
+        "PopCraft Ebenen-Karte (180°)".to_string()
+    };
+    let opts = LayeredPngOptions {
+        title,
+        offset_mm,
+        include_side_walls,
+        ..LayeredPngOptions::default()
+    };
+    let res = match generate_popup_from_png_files(&paths, &opts) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("Fehler beim PNG-Ebenen-Import: {err}");
+            process::exit(1);
+        }
+    };
+
+    let out_dir = Path::new(&out_dir_str);
+    ensure_dir(out_dir);
+    let proj_path = out_dir.join("layered_popup.popcraft");
+    let pdf_path = out_dir.join("layered_popup_1to1.pdf");
+    let svg_path = out_dir.join("layered_popup_plotter.svg");
+
+    if let Err(err) = write_project(&res.doc, &proj_path) {
+        eprintln!("Fehler beim Speichern von {}: {err}", proj_path.display());
+        process::exit(1);
+    }
+    if let Err(err) = write_pdf(&res.doc, &pdf_path) {
+        eprintln!("Fehler beim 1:1-PDF {}: {err}", pdf_path.display());
+        process::exit(1);
+    }
+    if let Err(err) = write_svg(&res.doc, &svg_path) {
+        eprintln!("Fehler beim SVG {}: {err}", svg_path.display());
+        process::exit(1);
+    }
+
+    let issues = res.doc.validate();
+    let collisions = res.doc.check_collisions();
+    println!(
+        "PNG-Ebenen importiert: {} Ebene(n), {} Innen-Ausschnitt(e), Sticker-Rand {:.1} mm | Validierung: {} Hinweise | Kollisionen: {}",
+        res.layer_count,
+        res.hole_count,
+        offset_mm,
         issues.len(),
         collisions.len()
     );

@@ -93,6 +93,22 @@ pub fn serialize_project(doc: &Document) -> String {
                     silhouette.key()
                 );
             }
+            MechanismKind::TunnelFrame {
+                y_origin,
+                width,
+                height,
+                window_inset_x,
+                window_bottom,
+                window_top,
+                arched,
+            } => {
+                let arch_flag = u8::from(arched);
+                let _ = writeln!(
+                    s,
+                    "mech={}|{}|{}|{}|tunnel|{y_origin:.4},{width:.4},{height:.4},{window_inset_x:.4},{window_bottom:.4},{window_top:.4},{arch_flag}",
+                    m.id.0, parent_str, color_str, name_esc
+                );
+            }
             MechanismKind::SideWall {
                 is_right,
                 x_offset,
@@ -139,6 +155,13 @@ pub fn serialize_project(doc: &Document) -> String {
             .map(|p| format!("{:.5},{:.5}", p.x, p.y))
             .collect();
         let _ = writeln!(s, "contour={}|{}", escape_field(&c.slot), pts.join(";"));
+        for hole in &c.holes_uv {
+            let hpts: Vec<String> = hole
+                .iter()
+                .map(|p| format!("{:.5},{:.5}", p.x, p.y))
+                .collect();
+            let _ = writeln!(s, "hole={}|{}", escape_field(&c.slot), hpts.join(";"));
+        }
     }
     for cut in &doc.cutouts {
         let _ = writeln!(
@@ -263,6 +286,18 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                         silhouette: SilhouetteKind::from_key(fields[4]),
                     }
                 }
+                "tunnel" => {
+                    let nums = parse_f64_list(parts[5], 7)?;
+                    MechanismKind::TunnelFrame {
+                        y_origin: nums[0],
+                        width: nums[1],
+                        height: nums[2],
+                        window_inset_x: nums[3],
+                        window_bottom: nums[4],
+                        window_top: nums[5],
+                        arched: nums[6] >= 0.5,
+                    }
+                }
                 "sidewall" => {
                     let nums = parse_f64_list(parts[5], 5)?;
                     MechanismKind::SideWall {
@@ -325,7 +360,31 @@ pub fn deserialize_project(input: &str) -> Result<Document, String> {
                 contours.push(TextureContour {
                     slot: unescape_field(slot),
                     points_uv,
+                    holes_uv: Vec::new(),
                 });
+            }
+        } else if let Some(val) = line.strip_prefix("hole=")
+            && let Some((slot, pts_str)) = val.split_once('|')
+        {
+            let slot_name = unescape_field(slot);
+            let mut hole_uv = Vec::new();
+            for pair in pts_str.split(';').filter(|p| !p.is_empty()) {
+                if let Some((us, vs)) = pair.split_once(',')
+                    && let (Ok(u), Ok(v)) = (us.parse::<f64>(), vs.parse::<f64>())
+                {
+                    hole_uv.push(Vec2::new(u, v));
+                }
+            }
+            if hole_uv.len() >= 3 {
+                if let Some(existing) = contours.iter_mut().find(|c| c.slot == slot_name) {
+                    existing.holes_uv.push(hole_uv);
+                } else {
+                    contours.push(TextureContour {
+                        slot: slot_name,
+                        points_uv: Vec::new(),
+                        holes_uv: vec![hole_uv],
+                    });
+                }
             }
         } else if let Some(val) = line.strip_prefix("cutout=") {
             let parts: Vec<&str> = val.split('|').collect();
@@ -413,13 +472,32 @@ mod tests {
     fn project_roundtrip_preserves_nesting_and_params() {
         let mut doc = Document::sample_stage_card();
         doc.set_base_texture("garden_base");
-        doc.set_contour(
+        doc.set_contour_with_holes(
             "house_front",
             vec![
                 Vec2::new(0.0, 1.0),
                 Vec2::new(0.5, 0.0),
                 Vec2::new(1.0, 1.0),
             ],
+            vec![vec![
+                Vec2::new(0.4, 0.5),
+                Vec2::new(0.4, 0.8),
+                Vec2::new(0.6, 0.8),
+                Vec2::new(0.6, 0.5),
+            ]],
+        );
+        doc.add_mechanism(
+            "Bogenrahmen",
+            Rgb::new(190, 170, 140),
+            MechanismKind::TunnelFrame {
+                y_origin: 70.0,
+                width: 88.0,
+                height: 66.0,
+                window_inset_x: 16.0,
+                window_bottom: 10.0,
+                window_top: 10.0,
+                arched: true,
+            },
         );
         doc.add_cutout(PanelCutout {
             slot: "house_front".to_string(),
@@ -436,9 +514,15 @@ mod tests {
         assert_eq!(loaded.title, doc.title);
         assert_eq!(loaded.mechanisms.len(), doc.mechanisms.len());
         assert_eq!(loaded.mechanisms[3].parent, doc.mechanisms[3].parent);
+        assert!(matches!(
+            loaded.mechanisms.last().map(|m| &m.kind),
+            Some(MechanismKind::TunnelFrame { arched: true, .. })
+        ));
         assert_eq!(loaded.base_texture_slot.as_deref(), Some("garden_base"));
         assert_eq!(loaded.contours.len(), 1);
         assert_eq!(loaded.contours[0].points_uv.len(), 3);
+        assert_eq!(loaded.contours[0].holes_uv.len(), 1);
+        assert_eq!(loaded.contours[0].holes_uv[0].len(), 4);
         assert_eq!(loaded.cutouts.len(), 1);
         assert!(loaded.cutouts[0].arched && loaded.cutouts[0].hinged_left);
         assert_eq!(loaded.next_id, doc.next_id);

@@ -8,11 +8,11 @@ use popcraft_core::{
     Command, CommandEngine, Document, LineKind, MechanismId, MechanismKind, PanelCutout, Rgb,
     Severity, SilhouetteKind, TexturePlacement2D, placement_mm_to_uv, uv_to_placement_mm,
 };
-use popcraft_io::image_codec::{base64_decode, decode_image_bytes};
+use popcraft_io::image_codec::{base64_decode, decode_image_bytes, decode_image_file};
 use popcraft_io::{
-    AutoPopupMode, AutoPopupOptions, BaseCardStyle, TexturedModel, generate_popup_from_model,
-    load_textured_model, pack_pieces, punch_cutout_windows, read_project, write_pdf, write_project,
-    write_svg,
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, TexturedModel, append_png_layer_to_document,
+    generate_popup_from_model, load_textured_model, pack_pieces, punch_cutout_windows,
+    read_project, write_pdf, write_project, write_svg,
 };
 use popcraft_math::{Vec2 as PopVec2, Vec3};
 use popcraft_viewport::{Camera3D, build_sorted_render_polys};
@@ -263,6 +263,32 @@ impl PopCraftApp {
         }
     }
 
+    fn import_png_layer_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Bild-Ebene (PNG/BMP/PPM)", &["png", "bmp", "ppm"])
+            .pick_file()
+        {
+            match decode_image_file(&path) {
+                Ok(img) => {
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("PNG-Ebene")
+                        .to_string();
+                    let (id, holes) =
+                        append_png_layer_to_document(&mut self.engine.doc, name.clone(), &img, 1.5, 24);
+                    self.selected = Some(id);
+                    self.textures_dirty = true;
+                    self.dirty = true;
+                    self.status_msg = format!(
+                        "PNG-Ebene '{name}' hinzugefügt ({holes} Innen-Ausschnitt(e), 1.5 mm Sticker-Rand)."
+                    );
+                }
+                Err(err) => self.status_msg = format!("Bild-Fehler: {err}"),
+            }
+        }
+    }
+
     fn import_3d_model_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("3D-Modell (.zip, .glb, .obj)", &["zip", "glb", "obj"])
@@ -403,6 +429,9 @@ impl PopCraftApp {
             }
             if ui.button("3D-Modell importieren…").clicked() {
                 self.import_3d_model_dialog();
+            }
+            if ui.button("PNG-Ebene…").clicked() {
+                self.import_png_layer_dialog();
             }
             if ui.button("Öffnen").clicked() {
                 self.open_project_dialog();
@@ -751,6 +780,25 @@ impl PopCraftApp {
                     self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
                     self.dirty = true;
                 }
+                if ui.button("+ Tunnel-Rahmen").clicked() {
+                    let col = self.next_color();
+                    let n = self.engine.doc.next_id;
+                    self.engine.execute(Command::AddMechanism {
+                        name: format!("Tunnel {n}"),
+                        color: col,
+                        kind: MechanismKind::TunnelFrame {
+                            y_origin: 72.0,
+                            width: 90.0,
+                            height: 68.0,
+                            window_inset_x: 16.0,
+                            window_bottom: 10.0,
+                            window_top: 10.0,
+                            arched: true,
+                        },
+                    });
+                    self.selected = self.engine.doc.mechanisms.last().map(|m| m.id);
+                    self.dirty = true;
+                }
             });
 
             ui.separator();
@@ -877,6 +925,23 @@ impl PopCraftApp {
                         ui.add(egui::Slider::new(width, 20.0..=180.0).text("Breite (mm)"));
                         ui.add(egui::Slider::new(height, 15.0..=160.0).text("Höhe (mm)"));
                         ui.add(egui::Slider::new(depth, 5.0..=90.0).text("Abstand Z (mm)"));
+                    }
+                    MechanismKind::TunnelFrame {
+                        y_origin,
+                        width,
+                        height,
+                        window_inset_x,
+                        window_bottom,
+                        window_top,
+                        arched,
+                    } => {
+                        ui.checkbox(arched, "Rundbogen (Arch)");
+                        ui.add(egui::Slider::new(y_origin, 0.0..=240.0).text("Ursprung Y (mm)"));
+                        ui.add(egui::Slider::new(width, 24.0..=180.0).text("Breite (mm)"));
+                        ui.add(egui::Slider::new(height, 20.0..=160.0).text("Höhe (mm)"));
+                        ui.add(egui::Slider::new(window_inset_x, 3.0..=60.0).text("Rand links/rechts (mm)"));
+                        ui.add(egui::Slider::new(window_bottom, 0.0..=60.0).text("Schwelle unten (mm)"));
+                        ui.add(egui::Slider::new(window_top, 3.0..=60.0).text("Bogenrand oben (mm)"));
                     }
                     MechanismKind::SideWall {
                         is_right,
@@ -2063,7 +2128,12 @@ impl PopCraftApp {
             .doc
             .mechanisms
             .iter()
-            .any(|m| matches!(m.kind, MechanismKind::FloatingPlane { .. }))
+            .any(|m| {
+                matches!(
+                    m.kind,
+                    MechanismKind::FloatingPlane { .. } | MechanismKind::TunnelFrame { .. }
+                )
+            })
             && self
                 .engine
                 .doc

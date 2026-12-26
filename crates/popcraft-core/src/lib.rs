@@ -122,6 +122,21 @@ pub enum MechanismKind {
         depth: f64,
         silhouette: SilhouetteKind,
     },
+    /// Flat die-cut tunnel / theater frame with an open rectangular or arched viewing window.
+    /// Straddles the center gutter, stands upright at 180° open, and folds completely flat at 0°.
+    TunnelFrame {
+        y_origin: f64,
+        width: f64,
+        height: f64,
+        /// Left/right border thickness around the viewing window, in mm.
+        window_inset_x: f64,
+        /// Bottom sill height below the viewing window, in mm.
+        window_bottom: f64,
+        /// Top lintel thickness above the viewing window, in mm.
+        window_top: f64,
+        /// When `true`, the top of the viewing window forms a semicircular/elliptical arch.
+        arched: bool,
+    },
     /// Upright side wall glued along `x = ±x_offset` on either the left or right base page,
     /// spanning `y_min..=y_max` and rising `height` along `+Z` (folds 100% flat at 0°).
     SideWall {
@@ -558,6 +573,88 @@ impl Mechanism {
                             Vec2::new(tri[2].0, 1.0 - tri[2].1),
                         ],
                     });
+                }
+            }
+            MechanismKind::TunnelFrame {
+                y_origin,
+                width,
+                height,
+                window_inset_x,
+                window_bottom,
+                window_top,
+                arched,
+            } => {
+                let (inset_x, win_bot, win_top_z, arch_ry) =
+                    tunnel_frame_metrics(width, height, window_inset_x, window_bottom, window_top, arched);
+                let half_w = width * 0.5;
+                let l_bot = base_page_point(false, half_w, y_origin, open_angle_rad);
+                let r_bot = base_page_point(true, half_w, y_origin, open_angle_rad);
+                let half_angle = 0.5 * open_angle_rad.clamp(0.0, std::f64::consts::PI);
+                let c_bot = Vec3::new(0.0, y_origin + half_w * half_angle.cos(), l_bot.z);
+                let right_col = Rgb::new(
+                    self.color.r.saturating_sub(14),
+                    self.color.g.saturating_sub(14),
+                    self.color.b.saturating_sub(14),
+                );
+                let to_world = |u: f64, v: f64| -> Vec3 {
+                    let base = if u <= 0.5 {
+                        l_bot.lerp(c_bot, u * 2.0)
+                    } else {
+                        c_bot.lerp(r_bot, (u - 0.5) * 2.0)
+                    };
+                    base + Vec3::new(0.0, 0.0, v * height)
+                };
+                let mut push_quad = |u0: f64, v0: f64, u1: f64, v1: f64, u2: f64, v2: f64, u3: f64, v3: f64, col: Rgb, suffix: &str| {
+                    panels.push(Panel3D {
+                        vertices: vec![to_world(u0, v0), to_world(u1, v1), to_world(u2, v2), to_world(u3, v3)],
+                        color: col,
+                        label: format!("{} {suffix}", self.name),
+                        is_base_page: false,
+                        mechanism_id: Some(self.id),
+                        texture_slot: self.texture_slot.clone(),
+                        uvs: vec![
+                            Vec2::new(u0, 1.0 - v0),
+                            Vec2::new(u1, 1.0 - v1),
+                            Vec2::new(u2, 1.0 - v2),
+                            Vec2::new(u3, 1.0 - v3),
+                        ],
+                    });
+                };
+
+                let u_l = inset_x / width;
+                let u_r = 1.0 - u_l;
+                let v_bot = win_bot / height;
+                let arch_half_w = (half_w - inset_x).max(1e-5);
+                let z_spring = win_top_z - arch_ry;
+                let arch_v = |u: f64| -> f64 {
+                    if !arched || arch_ry <= 1e-4 {
+                        return win_top_z / height;
+                    }
+                    let dx = (u - 0.5) * width;
+                    let t = (dx / arch_half_w).clamp(-1.0, 1.0);
+                    let z = z_spring + arch_ry * (1.0 - t * t).max(0.0).sqrt();
+                    (z / height).clamp(0.0, 1.0)
+                };
+
+                // Left & right full-height pillars
+                push_quad(0.0, 0.0, u_l, 0.0, u_l, 1.0, 0.0, 1.0, self.color, "L");
+                push_quad(u_r, 0.0, 1.0, 0.0, 1.0, 1.0, u_r, 1.0, right_col, "R");
+                // Bottom sill (split at center fold u = 0.5)
+                if win_bot > 0.5 {
+                    push_quad(u_l, 0.0, 0.5, 0.0, 0.5, v_bot, u_l, v_bot, self.color, "BL");
+                    push_quad(0.5, 0.0, u_r, 0.0, u_r, v_bot, 0.5, v_bot, right_col, "BR");
+                }
+                // Top lintel / arch spandrel strips (split cleanly at center fold u = 0.5)
+                let segs = if arched { 8usize } else { 1usize };
+                for i in 0..segs {
+                    let t0 = (i as f64) / (segs as f64);
+                    let t1 = ((i + 1) as f64) / (segs as f64);
+                    let ua = u_l + t0 * (0.5 - u_l);
+                    let ub = u_l + t1 * (0.5 - u_l);
+                    push_quad(ua, arch_v(ua), ub, arch_v(ub), ub, 1.0, ua, 1.0, self.color, "TL");
+                    let uc = 0.5 + t0 * (u_r - 0.5);
+                    let ud = 0.5 + t1 * (u_r - 0.5);
+                    push_quad(uc, arch_v(uc), ud, arch_v(ud), ud, 1.0, uc, 1.0, right_col, "TR");
                 }
             }
             MechanismKind::SideWall {
@@ -1278,6 +1375,112 @@ impl Mechanism {
                     glue_tab_fills: Vec::new(),
                 }
             }
+            MechanismKind::TunnelFrame {
+                width,
+                height,
+                window_inset_x,
+                window_bottom,
+                window_top,
+                arched,
+                ..
+            } => {
+                let (inset_x, win_bot, win_top_z, arch_ry) =
+                    tunnel_frame_metrics(width, height, window_inset_x, window_bottom, window_top, arched);
+                let half_w = width * 0.5;
+                let total_h = height + tab_w;
+                let win_top_y2d = height - win_top_z;
+                let win_bot_y2d = height - win_bot;
+
+                // Outer frame contour (top-down SVG Y: 0 = top, height = bottom hinge)
+                segments.push(Segment2D { a: Vec2::new(0.0, 0.0), b: Vec2::new(width, 0.0), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(width, 0.0), b: Vec2::new(width, height), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(width, height), b: Vec2::new(0.0, height), kind: LineKind::Valley });
+                segments.push(Segment2D { a: Vec2::new(0.0, height), b: Vec2::new(0.0, 0.0), kind: LineKind::Cut });
+
+                // Center valley fold ONLY on the solid top lintel & bottom sill (interrupted across window!)
+                if win_top_y2d > 0.25 {
+                    segments.push(Segment2D {
+                        a: Vec2::new(half_w, 0.0),
+                        b: Vec2::new(half_w, win_top_y2d),
+                        kind: LineKind::Valley,
+                    });
+                }
+                if win_bot > 0.5 {
+                    segments.push(Segment2D {
+                        a: Vec2::new(half_w, win_bot_y2d),
+                        b: Vec2::new(half_w, height),
+                        kind: LineKind::Valley,
+                    });
+                }
+
+                // Interior viewing window cut contour
+                let x_l = inset_x;
+                let x_r = width - inset_x;
+                let z_spring = win_top_z - arch_ry;
+                let y_spring_2d = height - z_spring;
+                segments.push(Segment2D { a: Vec2::new(x_l, win_bot_y2d), b: Vec2::new(x_l, y_spring_2d), kind: LineKind::Cut });
+                if arched && arch_ry > 1e-4 {
+                    let rx = (half_w - inset_x).max(1e-5);
+                    let steps = 18usize;
+                    let mut prev = Vec2::new(x_l, y_spring_2d);
+                    for i in 1..=steps {
+                        let angle = std::f64::consts::PI * (1.0 - (i as f64) / (steps as f64));
+                        let nx = half_w + rx * angle.cos();
+                        let ny = y_spring_2d - arch_ry * angle.sin();
+                        let cur = Vec2::new(nx, ny);
+                        segments.push(Segment2D { a: prev, b: cur, kind: LineKind::Cut });
+                        prev = cur;
+                    }
+                } else {
+                    segments.push(Segment2D { a: Vec2::new(x_l, win_top_y2d), b: Vec2::new(x_r, win_top_y2d), kind: LineKind::Cut });
+                }
+                segments.push(Segment2D { a: Vec2::new(x_r, y_spring_2d), b: Vec2::new(x_r, win_bot_y2d), kind: LineKind::Cut });
+                if win_bot > 0.5 {
+                    segments.push(Segment2D { a: Vec2::new(x_r, win_bot_y2d), b: Vec2::new(x_l, win_bot_y2d), kind: LineKind::Cut });
+                }
+
+                // Bottom glue flaps (split at center fold)
+                segments.push(Segment2D { a: Vec2::new(0.0, height), b: Vec2::new(0.0, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(0.0, total_h), b: Vec2::new(width, total_h), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(width, total_h), b: Vec2::new(width, height), kind: LineKind::Cut });
+                segments.push(Segment2D { a: Vec2::new(half_w, height), b: Vec2::new(half_w, total_h), kind: LineKind::Cut });
+                annotations.push((Vec2::new(half_w * 0.5, height + tab_w * 0.5), format!("{}L", self.id.0)));
+                annotations.push((Vec2::new(half_w * 1.5, height + tab_w * 0.5), format!("{}R", self.id.0)));
+
+                CutPiece2D {
+                    id: self.id,
+                    label: self.name.clone(),
+                    color: self.color,
+                    width,
+                    height: total_h,
+                    segments,
+                    annotations,
+                    embedded_targets: Vec::new(),
+                    texture_slot: self.texture_slot.clone(),
+                    texture_rect: Some((0.0, 0.0, width, height)),
+                    extra_textures: Vec::new(),
+                    glue_tab_fills: vec![
+                        (
+                            [
+                                Vec2::new(0.0, height),
+                                Vec2::new(half_w, height),
+                                Vec2::new(half_w, total_h),
+                                Vec2::new(0.0, total_h),
+                            ],
+                            Rgb::new(240, 232, 214),
+                        ),
+                        (
+                            [
+                                Vec2::new(half_w, height),
+                                Vec2::new(width, height),
+                                Vec2::new(width, total_h),
+                                Vec2::new(half_w, total_h),
+                            ],
+                            Rgb::new(240, 232, 214),
+                        ),
+                    ],
+                }
+            }
             MechanismKind::SideWall {
                 is_right,
                 y_min,
@@ -1689,6 +1892,11 @@ impl Mechanism {
                 y_origin,
                 width,
                 ..
+            }
+            | MechanismKind::TunnelFrame {
+                y_origin,
+                width,
+                ..
             } => {
                 let half_w = width * 0.5;
                 vec![
@@ -1800,11 +2008,13 @@ pub struct CollisionFinding {
     pub message: String,
 }
 
-/// A normalized `[0..=1] x [0..=1]` (top-down UV) die-cut silhouette contour for a texture slot.
+/// A normalized `[0..=1] x [0..=1]` (top-down UV) die-cut silhouette contour for a texture slot,
+/// optionally accompanied by interior cutout holes (e.g. arches, windows, tunnel openings).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextureContour {
     pub slot: String,
     pub points_uv: Vec<Vec2>,
+    pub holes_uv: Vec<Vec<Vec2>>,
 }
 
 /// An interior window or hinged-door cutout in normalized `[0..=1]` UV coordinates on a texture slot.
@@ -1858,13 +2068,28 @@ impl Document {
         self.base_texture_slot = Some(slot.into());
     }
 
-    /// Inserts or replaces a normalized UV die-cut contour for `slot`.
+    /// Inserts or replaces a normalized UV die-cut contour for `slot` (with no holes).
     pub fn set_contour(&mut self, slot: impl Into<String>, points_uv: Vec<Vec2>) {
+        self.set_contour_with_holes(slot, points_uv, Vec::new());
+    }
+
+    /// Inserts or replaces a normalized UV die-cut outer contour and optional interior cutout holes.
+    pub fn set_contour_with_holes(
+        &mut self,
+        slot: impl Into<String>,
+        points_uv: Vec<Vec2>,
+        holes_uv: Vec<Vec<Vec2>>,
+    ) {
         let slot = slot.into();
         if let Some(existing) = self.contours.iter_mut().find(|c| c.slot == slot) {
             existing.points_uv = points_uv;
+            existing.holes_uv = holes_uv;
         } else {
-            self.contours.push(TextureContour { slot, points_uv });
+            self.contours.push(TextureContour {
+                slot,
+                points_uv,
+                holes_uv,
+            });
         }
     }
 
@@ -1874,6 +2099,14 @@ impl Document {
             .iter()
             .find(|c| c.slot == slot)
             .map(|c| c.points_uv.as_slice())
+    }
+
+    /// Returns any interior cutout hole loops stored for `slot`.
+    pub fn holes_for(&self, slot: &str) -> &[Vec<Vec2>] {
+        self.contours
+            .iter()
+            .find(|c| c.slot == slot)
+            .map_or(&[], |c| c.holes_uv.as_slice())
     }
 
     /// Adds a window or hinged-door cutout on `cutout.slot`.
@@ -2270,11 +2503,14 @@ impl Document {
             _ => {}
         }
 
-        // Emit any registered window / hinged-door cutouts onto matching textured regions
+        // Emit any registered window / hinged-door cutouts and alpha-extracted interior holes
         let mut cutout_segs = Vec::new();
         for tp in &piece.extra_textures {
             for cut in self.cutouts_for(&tp.slot) {
                 append_cutout_segments(&mut cutout_segs, cut, tp);
+            }
+            for hole in self.holes_for(&tp.slot) {
+                append_hole_segments(&mut cutout_segs, hole, tp);
             }
         }
         if let Some(ref slot) = piece.texture_slot
@@ -2290,6 +2526,9 @@ impl Document {
             };
             for cut in self.cutouts_for(slot) {
                 append_cutout_segments(&mut cutout_segs, cut, &tp);
+            }
+            for hole in self.holes_for(slot) {
+                append_hole_segments(&mut cutout_segs, hole, &tp);
             }
         }
         piece.segments.extend(cutout_segs);
@@ -2375,7 +2614,8 @@ impl Document {
                                 let (cy_min, cy_max, c_half_x) = match m.kind {
                                     MechanismKind::ParallelBox { y_min, y_max, depth, .. } => (y_min, y_max, depth),
                                     MechanismKind::ParallelTent { y_min, y_max, base_offset, .. } => (y_min, y_max, base_offset),
-                                    MechanismKind::FloatingPlane { y_origin, width, .. } => (y_origin, y_origin, width * 0.5),
+                                    MechanismKind::FloatingPlane { y_origin, width, .. }
+                                    | MechanismKind::TunnelFrame { y_origin, width, .. } => (y_origin, y_origin, width * 0.5),
                                     MechanismKind::SideWall { y_min, y_max, x_offset, .. } => (y_min, y_max, x_offset),
                                     MechanismKind::VFold { y_origin, alpha_deg, length, .. } => {
                                         let (sa, ca) = alpha_deg.to_radians().sin_cos();
@@ -2665,6 +2905,12 @@ impl Document {
                     }
                 }
                 MechanismKind::FloatingPlane {
+                    y_origin,
+                    width,
+                    height,
+                    ..
+                }
+                | MechanismKind::TunnelFrame {
                     y_origin,
                     width,
                     height,
@@ -3066,6 +3312,51 @@ fn append_cutout_segments(
         }
     } else {
         out.push(Segment2D { a: north_east, b: north_west, kind: LineKind::Cut });
+    }
+}
+
+/// Computes clamped `(inset_x, win_bot, win_top_z, arch_ry)` in mm for a [`MechanismKind::TunnelFrame`].
+fn tunnel_frame_metrics(
+    width: f64,
+    height: f64,
+    window_inset_x: f64,
+    window_bottom: f64,
+    window_top: f64,
+    arched: bool,
+) -> (f64, f64, f64, f64) {
+    let safe_w = width.max(6.0);
+    let safe_h = height.max(8.0);
+    let half_w = safe_w * 0.5;
+    let inset_x = window_inset_x.clamp(2.0, (half_w - 2.0).max(2.0));
+    let win_bot = window_bottom.clamp(0.0, (safe_h - 6.0).max(0.0));
+    let win_top_z = (safe_h - window_top.max(2.0)).clamp((win_bot + 4.0).min(safe_h - 2.0), safe_h - 2.0);
+    let win_h = (win_top_z - win_bot).max(1.0);
+    let arch_ry = if arched {
+        (half_w - inset_x).max(0.0).min((win_h - 1.0).max(0.0))
+    } else {
+        0.0
+    };
+    (inset_x, win_bot, win_top_z, arch_ry)
+}
+
+/// Emits a closed interior `LineKind::Cut` contour loop from normalized top-down UV coordinates.
+fn append_hole_segments(
+    out: &mut Vec<Segment2D>,
+    hole_uv: &[Vec2],
+    tp: &TexturePlacement2D,
+) {
+    let n = hole_uv.len();
+    if n < 3 {
+        return;
+    }
+    for i in 0..n {
+        let a = uv_to_placement_mm(hole_uv[i].x, hole_uv[i].y, tp);
+        let b = uv_to_placement_mm(hole_uv[(i + 1) % n].x, hole_uv[(i + 1) % n].y, tp);
+        out.push(Segment2D {
+            a,
+            b,
+            kind: LineKind::Cut,
+        });
     }
 }
 
@@ -3644,5 +3935,103 @@ mod tests {
         assert!(issues.iter().any(|i| i.message.contains("ragt über das Oberdeck")));
         assert!(issues.iter().any(|i| i.message.contains("165.2 mm > Kartenbreite")));
         assert!(issues.iter().any(|i| i.message.contains("Hohe Kulisse") && i.message.contains("Überstand zugeklappt")));
+    }
+
+    #[test]
+    fn tunnel_frame_folds_flat_and_splits_center_fold() {
+        let mut doc = Document::new("TunnelTest", CardSpec::default());
+        doc.add_mechanism(
+            "Torbogen",
+            Rgb::new(190, 165, 130),
+            MechanismKind::TunnelFrame {
+                y_origin: 65.0,
+                width: 90.0,
+                height: 70.0,
+                window_inset_x: 16.0,
+                window_bottom: 10.0,
+                window_top: 10.0,
+                arched: true,
+            },
+        );
+        let issues = doc.validate();
+        assert!(issues.is_empty(), "TunnelFrame should validate cleanly: {issues:?}");
+
+        let p0 = doc.evaluate_mechanism_3d(&doc.mechanisms[0], 0.0);
+        assert!(p0.len() >= 10, "arched frame should emit pillars, sill, and arch segments");
+        let max_y_closed = p0
+            .iter()
+            .flat_map(|p| &p.vertices)
+            .map(|v| v.y)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_y_closed <= 65.0 + 45.0 + 1e-4,
+            "closed frame must stay within y_origin + half_w (got {max_y_closed})"
+        );
+
+        let piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[0]);
+        // Center valley fold at x = 45 must NOT cross the open arch window (y = 10..60)
+        let center_valleys: Vec<_> = piece
+            .segments
+            .iter()
+            .filter(|s| {
+                s.kind == LineKind::Valley
+                    && (s.a.x - 45.0).abs() < 1e-4
+                    && (s.b.x - 45.0).abs() < 1e-4
+            })
+            .collect();
+        assert_eq!(center_valleys.len(), 2, "center fold must be split into lintel + sill");
+        for seg in center_valleys {
+            let y_lo = seg.a.y.min(seg.b.y);
+            let y_hi = seg.a.y.max(seg.b.y);
+            assert!(
+                y_hi <= 10.1 || y_lo >= 59.9,
+                "center fold must not cross viewing window: {y_lo}..{y_hi}"
+            );
+        }
+    }
+
+    #[test]
+    fn contour_holes_emit_cut_segments() {
+        let mut doc = Document::new("HoleTest", CardSpec::default());
+        doc.add_mechanism(
+            "Ebene 1",
+            Rgb::new(180, 180, 180),
+            MechanismKind::FloatingPlane {
+                y_origin: 60.0,
+                width: 80.0,
+                height: 60.0,
+                depth: 10.0,
+                silhouette: SilhouetteKind::Rect,
+            },
+        );
+        doc.mechanisms[0].texture_slot = Some("layer_1".to_string());
+        doc.set_contour_with_holes(
+            "layer_1",
+            vec![
+                Vec2::new(0.05, 0.05),
+                Vec2::new(0.95, 0.05),
+                Vec2::new(0.95, 0.95),
+                Vec2::new(0.05, 0.95),
+            ],
+            vec![vec![
+                Vec2::new(0.3, 0.3),
+                Vec2::new(0.3, 0.7),
+                Vec2::new(0.7, 0.7),
+                Vec2::new(0.7, 0.3),
+            ]],
+        );
+        let piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[0]);
+        let hole_cuts = piece
+            .segments
+            .iter()
+            .filter(|s| {
+                s.kind == LineKind::Cut
+                    && s.a.x >= 23.0 && s.a.x <= 57.0
+                    && s.b.x >= 23.0 && s.b.x <= 57.0
+                    && s.a.y >= 17.0 && s.a.y <= 43.0
+                    && s.b.y >= 17.0 && s.b.y <= 43.0
+            })
+            .count();
+        assert_eq!(hole_cuts, 4, "expected 4 closed interior hole cut segments");
     }
 }

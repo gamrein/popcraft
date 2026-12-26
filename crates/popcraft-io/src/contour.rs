@@ -7,6 +7,81 @@ use popcraft_math::Vec2;
 
 use crate::texture::TextureImage;
 
+/// Extracted outer die-cut contour plus optional interior cutout holes (all in normalized top-down UV).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlphaContourSet {
+    pub outer: Vec<Vec2>,
+    pub holes: Vec<Vec<Vec2>>,
+}
+
+/// Expands an RGBA8 alpha silhouette by `offset_px` pixels using a circular disk kernel,
+/// filling the added border with crisp opaque white (`#FFFFFF`) so delicate cutouts become
+/// sturdy sticker-style craft pieces. Original opaque artwork is preserved on top.
+pub fn offset_alpha_mask(
+    img: &TextureImage,
+    offset_px: f64,
+    alpha_threshold: u8,
+) -> TextureImage {
+    let r = offset_px.round().clamp(0.0, 32.0) as i32;
+    if r <= 0 || img.width == 0 || img.height == 0 {
+        return img.clone();
+    }
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let mut solid = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if img.rgba[(y * w + x) * 4 + 3] >= alpha_threshold {
+                solid[y * w + x] = true;
+            }
+        }
+    }
+
+    // Precompute circular disk offsets (dx, dy) within radius r.
+    let r2 = r * r;
+    let mut disk: Vec<(i32, i32)> = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                disk.push((dx, dy));
+            }
+        }
+    }
+
+    let mut dilated = vec![false; w * h];
+    let wi = i32::try_from(w).unwrap_or(0);
+    let hi = i32::try_from(h).unwrap_or(0);
+    for y in 0..hi {
+        for x in 0..wi {
+            if !solid[(y as usize) * w + (x as usize)] {
+                continue;
+            }
+            for &(dx, dy) in &disk {
+                let nx = x + dx;
+                let ny = y + dy;
+                if nx >= 0 && nx < wi && ny >= 0 && ny < hi {
+                    dilated[(ny as usize) * w + (nx as usize)] = true;
+                }
+            }
+        }
+    }
+
+    let mut out = img.rgba.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            let p = idx * 4;
+            if out[p + 3] < alpha_threshold && dilated[idx] {
+                out[p] = 255;
+                out[p + 1] = 255;
+                out[p + 2] = 255;
+                out[p + 3] = 255;
+            }
+        }
+    }
+    TextureImage::new(img.width, img.height, out).unwrap_or_else(|| img.clone())
+}
+
 /// Extracts the largest closed outer silhouette loop from `img`'s alpha channel (`alpha >= alpha_threshold`).
 ///
 /// Returns normalized UV coordinates `(u, v)` in `[0.0, 1.0]` (top-down), simplified with
@@ -16,8 +91,21 @@ pub fn extract_alpha_contour(
     alpha_threshold: u8,
     simplify_px: f64,
 ) -> Vec<Vec2> {
+    extract_alpha_contours_with_holes(img, alpha_threshold, simplify_px).outer
+}
+
+/// Extracts the largest outer silhouette loop **and** all significant interior cutout holes
+/// (e.g. arches, windows, tunnel openings) from `img`'s alpha channel.
+pub fn extract_alpha_contours_with_holes(
+    img: &TextureImage,
+    alpha_threshold: u8,
+    simplify_px: f64,
+) -> AlphaContourSet {
     if img.width < 2 || img.height < 2 {
-        return Vec::new();
+        return AlphaContourSet {
+            outer: Vec::new(),
+            holes: Vec::new(),
+        };
     }
 
     // Pad mask by 1 transparent pixel on all sides so contours touching the border close cleanly.
@@ -34,13 +122,9 @@ pub fn extract_alpha_contour(
     }
 
     // Collect directed Marching Squares boundary segments in padded grid coordinates.
-    // Grid cell (x, y) has corners:
-    //   TL = (x, y), TR = (x+1, y), BR = (x+1, y+1), BL = (x, y+1).
-    // Edge midpoints (in 2x integer coordinates to allow exact hashless stitching):
-    //   Top    = (2*x + 1, 2*y)
-    //   Right  = (2*x + 2, 2*y + 1)
-    //   Bottom = (2*x + 1, 2*y + 2)
-    //   Left   = (2*x,     2*y + 1)
+    // Standard orientation keeps opaque pixels on the right of each directed segment:
+    //   - outer silhouettes in top-down coords have positive signed area (CW)
+    //   - interior cutout holes in top-down coords have negative signed area (CCW)
     let mut segs: Vec<((i32, i32), (i32, i32))> = Vec::new();
     for y in 0..(ph - 1) {
         for x in 0..(pw - 1) {
@@ -59,7 +143,6 @@ pub fn extract_alpha_contour(
             let bottom = (2 * xi + 1, 2 * yi + 2);
             let left = (2 * xi, 2 * yi + 1);
 
-            // Standard CW/CCW consistent orientation around opaque region (opaque on right of edge)
             match code {
                 1 => segs.push((left, bottom)),
                 2 => segs.push((bottom, right)),
@@ -87,7 +170,10 @@ pub fn extract_alpha_contour(
     }
 
     if segs.is_empty() {
-        return Vec::new();
+        return AlphaContourSet {
+            outer: Vec::new(),
+            holes: Vec::new(),
+        };
     }
 
     // Stitch directed segments into closed loops deterministically using a sorted BTreeMap.
@@ -122,27 +208,59 @@ pub fn extract_alpha_contour(
         }
     }
 
-    // Select the loop with largest absolute enclosed area (outer silhouette).
-    let Some(best_loop) = loops
-        .into_iter()
-        .max_by(|a, b| {
-            polygon_area_abs(a)
-                .partial_cmp(&polygon_area_abs(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-    else {
-        return Vec::new();
+    let mut outer_loop: Option<(f64, Vec<(f64, f64)>)> = None;
+    let mut hole_candidates: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
+    for lp in loops {
+        let sa = polygon_signed_area(&lp);
+        if sa >= 0.0 {
+            if outer_loop.as_ref().is_none_or(|(best_a, _)| sa > *best_a) {
+                outer_loop = Some((sa, lp));
+            }
+        } else {
+            hole_candidates.push((sa.abs(), lp));
+        }
+    }
+
+    let Some((outer_area, best_outer)) = outer_loop else {
+        return AlphaContourSet {
+            outer: Vec::new(),
+            holes: Vec::new(),
+        };
     };
 
-    let simplified = simplify_closed_dp(&best_loop, simplify_px.max(0.5));
     let w_f = f64::from(img.width);
     let h_f = f64::from(img.height);
-    let mut uv_loop: Vec<Vec2> = simplified
-        .into_iter()
-        .map(|(px, py)| Vec2::new((px / w_f).clamp(0.0, 1.0), (py / h_f).clamp(0.0, 1.0)))
-        .collect();
+    let eps = simplify_px.max(0.5);
+    let outer_uv = to_uv_loop(&simplify_closed_dp(&best_outer, eps), w_f, h_f, true);
 
-    // Ensure consistent clockwise winding in top-down UV coordinates (positive signed area)
+    let min_hole_area = (outer_area * 0.012).max(16.0);
+    hole_candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut holes = Vec::new();
+    for (area, hloop) in hole_candidates {
+        if area < min_hole_area {
+            continue;
+        }
+        let sample_pt = hloop[0];
+        if !point_in_polygon(sample_pt, &best_outer) {
+            continue;
+        }
+        let uv_h = to_uv_loop(&simplify_closed_dp(&hloop, eps), w_f, h_f, false);
+        if uv_h.len() >= 3 {
+            holes.push(uv_h);
+        }
+    }
+
+    AlphaContourSet {
+        outer: outer_uv,
+        holes,
+    }
+}
+
+fn to_uv_loop(pts: &[(f64, f64)], w_f: f64, h_f: f64, want_cw: bool) -> Vec<Vec2> {
+    let mut uv_loop: Vec<Vec2> = pts
+        .iter()
+        .map(|&(px, py)| Vec2::new((px / w_f).clamp(0.0, 1.0), (py / h_f).clamp(0.0, 1.0)))
+        .collect();
     let signed_area: f64 = (0..uv_loop.len())
         .map(|i| {
             let a = uv_loop[i];
@@ -150,18 +268,33 @@ pub fn extract_alpha_contour(
             a.x * b.y - b.x * a.y
         })
         .sum();
-    if signed_area < 0.0 {
+    if (want_cw && signed_area < 0.0) || (!want_cw && signed_area > 0.0) {
         uv_loop.reverse();
     }
     uv_loop
 }
 
-fn to_pixel_coords(p: (i32, i32)) -> (f64, f64) {
-    // Convert 2x padded grid coordinates back to unpadded pixel coordinates
-    (f64::from(p.0) * 0.5 - 0.5, f64::from(p.1) * 0.5 - 0.5)
+fn point_in_polygon(pt: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        let intersects = ((yi > pt.1) != (yj > pt.1))
+            && (pt.0 < (xj - xi) * (pt.1 - yi) / (yj - yi + 1e-18) + xi);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
-fn polygon_area_abs(pts: &[(f64, f64)]) -> f64 {
+fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
     let n = pts.len();
     if n < 3 {
         return 0.0;
@@ -173,7 +306,12 @@ fn polygon_area_abs(pts: &[(f64, f64)]) -> f64 {
             x0 * y1 - x1 * y0
         })
         .sum();
-    sum.abs() * 0.5
+    sum * 0.5
+}
+
+fn to_pixel_coords(p: (i32, i32)) -> (f64, f64) {
+    // Convert 2x padded grid coordinates back to unpadded pixel coordinates
+    (f64::from(p.0) * 0.5 - 0.5, f64::from(p.1) * 0.5 - 0.5)
 }
 
 /// Closed-loop Douglas-Peucker simplification: splits at 2-pass approximate diameter endpoints
@@ -305,5 +443,70 @@ mod tests {
             min_v < 0.13,
             "contour should capture chimney peak (min_v={min_v})"
         );
+    }
+
+    #[test]
+    fn marching_squares_extracts_outer_and_inner_hole() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let in_outer = (8..56).contains(&x) && (8..56).contains(&y);
+                let in_hole = (20..44).contains(&x) && (20..44).contains(&y);
+                if in_outer && !in_hole {
+                    let idx = ((y * w + x) * 4) as usize;
+                    rgba[idx] = 80;
+                    rgba[idx + 1] = 140;
+                    rgba[idx + 2] = 90;
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+        let img = TextureImage::new(w, h, rgba).expect("frame image");
+        let set = extract_alpha_contours_with_holes(&img, 128, 1.0);
+        assert!(
+            set.outer.len() >= 4,
+            "expected outer frame contour, got {} verts",
+            set.outer.len()
+        );
+        assert_eq!(
+            set.holes.len(),
+            1,
+            "expected exactly 1 interior hole cutout, got {}",
+            set.holes.len()
+        );
+        let hole_min_u = set.holes[0].iter().map(|p| p.x).fold(1.0_f64, f64::min);
+        let hole_max_u = set.holes[0].iter().map(|p| p.x).fold(0.0_f64, f64::max);
+        assert!(
+            hole_min_u > 0.25 && hole_max_u < 0.75,
+            "hole bounds out of range: {hole_min_u}..{hole_max_u}"
+        );
+    }
+
+    #[test]
+    fn offset_alpha_mask_expands_silhouette_with_white_border() {
+        let w = 32u32;
+        let h = 32u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 12..20 {
+            for x in 12..20 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx] = 220;
+                rgba[idx + 1] = 40;
+                rgba[idx + 2] = 40;
+                rgba[idx + 3] = 255;
+            }
+        }
+        let img = TextureImage::new(w, h, rgba).expect("square image");
+        let bordered = offset_alpha_mask(&img, 3.0, 128);
+        // Pixel at (10, 16) was transparent, 2 px away from edge -> now opaque white!
+        let bp = bordered.get_pixel(10, 16);
+        assert_eq!(bp, [255, 255, 255, 255]);
+        // Center pixel keeps original red artwork
+        let cp = bordered.get_pixel(16, 16);
+        assert_eq!(cp, [220, 40, 40, 255]);
+        // Distant corner stays transparent
+        assert_eq!(bordered.get_pixel(2, 2)[3], 0);
     }
 }
