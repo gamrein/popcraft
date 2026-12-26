@@ -2444,27 +2444,58 @@ impl Document {
                 }
             }
             MechanismKind::FloatingPlane { width, height, .. } => {
-                if let Some(ref slot) = m.texture_slot
-                    && let Some(contour) = self.contour_for(slot)
-                    && contour.len() >= 4
-                {
-                    // Replace upper silhouette cut segments (y < height - 1e-3) with exact die-cut contour
-                    piece.segments.retain(|seg| {
-                        seg.kind != LineKind::Cut
-                            || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
-                    });
-                    let n = contour.len();
-                    for i in 0..n {
-                        let a = contour[i];
-                        let b = contour[(i + 1) % n];
-                        let pa = Vec2::new(a.x * width, a.y * height);
-                        let pb = Vec2::new(b.x * width, b.y * height);
-                        if pa.y < height - 0.5 || pb.y < height - 0.5 {
-                            piece.segments.push(Segment2D {
-                                a: pa,
-                                b: pb,
-                                kind: LineKind::Cut,
-                            });
+                if let Some(ref slot) = m.texture_slot {
+                    let outer_opt = self.contour_for(slot).filter(|c| c.len() >= 4);
+                    let holes = self.holes_for(slot);
+                    if let Some(contour) = outer_opt {
+                        // Replace upper silhouette cut segments (y < height - 1e-3) with exact die-cut contour
+                        piece.segments.retain(|seg| {
+                            seg.kind != LineKind::Cut
+                                || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
+                        });
+                        let n = contour.len();
+                        for i in 0..n {
+                            let a = contour[i];
+                            let b = contour[(i + 1) % n];
+                            let pa = Vec2::new(a.x * width, a.y * height);
+                            let pb = Vec2::new(b.x * width, b.y * height);
+                            if pa.y < height - 0.5 || pb.y < height - 0.5 {
+                                piece.segments.push(Segment2D {
+                                    a: pa,
+                                    b: pb,
+                                    kind: LineKind::Cut,
+                                });
+                            }
+                        }
+                    }
+
+                    // Clip center vertical valley fold so it never crosses empty sky or open cutout holes
+                    if outer_opt.is_some() || !holes.is_empty() {
+                        let half_w = width * 0.5;
+                        piece.segments.retain(|seg| {
+                            !(seg.kind == LineKind::Valley
+                                && (seg.a.x - half_w).abs() < 1e-3
+                                && (seg.b.x - half_w).abs() < 1e-3)
+                        });
+                        let mut spans = if let Some(contour) = outer_opt {
+                            vertical_polygon_intervals(0.5, contour, height)
+                        } else {
+                            vec![(0.0, height)]
+                        };
+                        for hole in holes {
+                            let hole_spans = vertical_polygon_intervals(0.5, hole, height);
+                            spans = subtract_intervals(spans, &hole_spans);
+                        }
+                        for (y0, y1) in spans {
+                            let cy0 = y0.clamp(0.0, height);
+                            let cy1 = y1.clamp(0.0, height);
+                            if cy1 - cy0 >= 0.5 {
+                                piece.segments.push(Segment2D {
+                                    a: Vec2::new(half_w, cy0),
+                                    b: Vec2::new(half_w, cy1),
+                                    kind: LineKind::Valley,
+                                });
+                            }
                         }
                     }
                 }
@@ -3360,6 +3391,58 @@ fn append_hole_segments(
     }
 }
 
+/// Computes the vertical `y` intervals (in mm) where the vertical line `u = u_line` lies inside
+/// a closed UV polygon using the half-open even-odd crossing rule.
+fn vertical_polygon_intervals(u_line: f64, poly_uv: &[Vec2], height_mm: f64) -> Vec<(f64, f64)> {
+    let n = poly_uv.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut ys = Vec::new();
+    for i in 0..n {
+        let a = poly_uv[i];
+        let b = poly_uv[(i + 1) % n];
+        let crosses = (a.x <= u_line && u_line < b.x) || (b.x <= u_line && u_line < a.x);
+        if crosses {
+            let t = (u_line - a.x) / (b.x - a.x);
+            ys.push((a.y + t * (b.y - a.y)) * height_mm);
+        }
+    }
+    ys.sort_by(f64::total_cmp);
+    let mut spans = Vec::new();
+    let mut idx = 0;
+    while idx + 1 < ys.len() {
+        let y0 = ys[idx];
+        let y1 = ys[idx + 1];
+        if y1 > y0 + 1e-4 {
+            spans.push((y0, y1));
+        }
+        idx += 2;
+    }
+    spans
+}
+
+/// Subtracts sorted disjoint intervals `cuts` from `base`.
+fn subtract_intervals(mut base: Vec<(f64, f64)>, cuts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    for &(c0, c1) in cuts {
+        let mut next = Vec::with_capacity(base.len());
+        for (b0, b1) in base {
+            if c1 <= b0 || c0 >= b1 {
+                next.push((b0, b1));
+            } else {
+                if c0 > b0 {
+                    next.push((b0, c0));
+                }
+                if c1 < b1 {
+                    next.push((c1, b1));
+                }
+            }
+        }
+        base = next;
+    }
+    base
+}
+
 /// Undo/Redo command engine mirroring FoldCraft's engine-first architecture.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -4033,5 +4116,22 @@ mod tests {
             })
             .count();
         assert_eq!(hole_cuts, 4, "expected 4 closed interior hole cut segments");
+
+        // Center vertical valley fold at x = 40.0 must be clipped to contour [0.05..0.95] -> [3..57]
+        // and split around the hole [0.3..0.7] -> [18..42]
+        let mut center_folds: Vec<(f64, f64)> = piece
+            .segments
+            .iter()
+            .filter(|s| {
+                s.kind == LineKind::Valley
+                    && (s.a.x - 40.0).abs() < 1e-3
+                    && (s.b.x - 40.0).abs() < 1e-3
+            })
+            .map(|s| (s.a.y.min(s.b.y), s.a.y.max(s.b.y)))
+            .collect();
+        center_folds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(center_folds.len(), 2, "expected 2 clipped valley fold spans: {center_folds:?}");
+        assert!((center_folds[0].0 - 3.0).abs() < 0.1 && (center_folds[0].1 - 18.0).abs() < 0.1);
+        assert!((center_folds[1].0 - 42.0).abs() < 0.1 && (center_folds[1].1 - 57.0).abs() < 0.1);
     }
 }
