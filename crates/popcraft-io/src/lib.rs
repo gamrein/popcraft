@@ -91,7 +91,6 @@ pub fn export_svg_string(doc: &Document) -> String {
     let total_w = spread_w + 2.0 * margin;
     let total_h = margin + spread_h + gap + parts_h.max(20.0) + margin + 10.0;
     let half_w = doc.card.page_width_mm;
-    let tab_w = doc.card.glue_tab_width_mm;
 
     let mut s = String::new();
     let _ = writeln!(
@@ -123,7 +122,7 @@ pub fn export_svg_string(doc: &Document) -> String {
         if m.parent.is_some() {
             continue;
         }
-        for gt in m.glue_targets_on_spread(tab_w) {
+        for gt in doc.glue_targets_on_spread_for(m) {
             let pts: Vec<String> = gt
                 .quad
                 .iter()
@@ -277,7 +276,6 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
     let ox = (sheet_width_mm - spread_w) * 0.5;
     let oy = (sheet_height_mm - spread_h) * 0.5;
     let spine_x = ox + doc.card.page_width_mm;
-    let tab_w = doc.card.glue_tab_width_mm;
 
     // Decode any embedded PNG textures from the project for PDF /XObject embedding.
     // Apply ~2 mm edge color bleed (10 px on ~350-450 px textures) for contoured die-cut pieces.
@@ -347,7 +345,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
         if m.parent.is_some() {
             continue;
         }
-        for gt in m.glue_targets_on_spread(tab_w) {
+        for gt in doc.glue_targets_on_spread_for(m) {
             let (gr, gg, gb) = gt.color.to_pdf_rgb();
             let _ = writeln!(p1, "0.98 0.96 0.92 rg {gr:.3} {gg:.3} {gb:.3} RG 0.75 w [3 2] 0 d");
             for (i, pt) in gt.quad.iter().enumerate() {
@@ -585,7 +583,7 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
     let p2_legend = if has_gable {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Laschen: 1L/1R Grundkarte, FL/FR/RL/RR Giebel, IL/IR Innenraum"
     } else if has_cross_model {
-        "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | 1L/1R..NL/NR: Quer-Ebenen | Seitenprofil L/R: Aussenflanken"
+        "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | 1L/1R..NL/NR an Innenseite Seitenprofil L/R | 6L/7R auf Grundkarte"
     } else if has_multi_style {
         "Legende: Schnitt = schwarz | Bergfalz = rot gestrichelt | Talfalz = blau strichpunktiert | Box-/Step-/Tent-/V-Fold (Montage: [auf #X] = auf Oberdeck)"
     } else {
@@ -755,6 +753,40 @@ pub fn export_pdf_bytes(doc: &Document) -> Vec<u8> {
             let x2 = mirror_x(px_off + seg.b.x);
             let y2 = (py_top - seg.b.y) * MM_TO_PT;
             let _ = writeln!(p3, "{x1:.2} {y1:.2} m {x2:.2} {y2:.2} l S");
+        }
+        // Horizontally mirrored embedded glue targets on back side (e.g., tunnel layer marks on inner SideWalls)
+        for gt in &pp.piece.embedded_targets {
+            let (r, g, b) = gt.color.to_pdf_rgb();
+            let _ = writeln!(p3, "{r:.3} {g:.3} {b:.3} RG 0.65 w [3 2] 0 d");
+            for (i, pt) in gt.quad.iter().enumerate() {
+                let px = mirror_x(px_off + pt.x);
+                let py = (py_top - pt.y) * MM_TO_PT;
+                if i == 0 {
+                    let _ = write!(p3, "{px:.2} {py:.2} m ");
+                } else {
+                    let _ = write!(p3, "{px:.2} {py:.2} l ");
+                }
+            }
+            let _ = writeln!(p3, "h S");
+            let cx = gt
+                .quad
+                .iter()
+                .map(|p| mirror_x(px_off + p.x))
+                .sum::<f64>()
+                * 0.25;
+            let cy = gt
+                .quad
+                .iter()
+                .map(|p| (py_top - p.y) * MM_TO_PT)
+                .sum::<f64>()
+                * 0.25;
+            let _ = writeln!(
+                p3,
+                "0.18 0.16 0.14 rg BT /F1 6.5 Tf {:.2} {:.2} Td ({}) Tj ET",
+                cx - 4.0,
+                cy - 2.0,
+                pdf_escape(&gt.label)
+            );
         }
         // Subtle back-side identification label above each mirrored piece
         let label_x = mirror_x(px_off + pp.piece.width);
@@ -929,8 +961,8 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
             ),
             (
                 "2. Alle Falzlinien vorrillen",
-                "Blaue Talfalz-Linien in der Mitte der Quer-Ebenen sowie an allen Klebelaschen".to_string(),
-                "(1L/1R..NL/NR sowie Seitenprofil L/R) mit Lineal und Falzbein anrillen.".to_string(),
+                "Blaue Talfalz-Linien (Mitte der Ebenen & 6L/7R) sowie rote Bergfalz-Linien an den".to_string(),
+                "seitlichen Klebelaschen (1L/1R..NL/NR) mit Lineal und Falzbein anrillen.".to_string(),
             ),
             (
                 "3. Quer-Ebenen & Seitenprofile schneiden",
@@ -942,14 +974,14 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
                 },
             ),
             (
-                "4. Quer-Ebenen (#1..#N) aufkleben",
-                "Mittelfalz jeder Quer-Ebene (blau) nach hinten knicken (Tal), untere Laschen nach aussen (Tal).".to_string(),
-                format!("Von hinten nach vorne auf die Felder 1L/1R bis {slice_count}L/{slice_count}R der Grundkarte kleben."),
+                "4. Quer-Ebenen an Seitenprofile kleben",
+                "Seitliche Laschen (rot/Bergfalz) nach hinten, Mittelfalz (blau/Tal) nach hinten knicken.".to_string(),
+                format!("1L..{slice_count}L / 1R..{slice_count}R an die Innenseiten der Seitenprofile L & R kleben (siehe Markierungen)."),
             ),
             (
-                "5. Seitenprofile L/R anbringen",
-                "Beide Seitenprofile an den äusseren Längslaschen (blau) nach aussen umlegen und plan auf".to_string(),
-                "die seitlichen Markierungen links/rechts kleben - sie schliessen die Quer-Ebenen seitlich ein.".to_string(),
+                "5. Tunnel auf Grundkarte kleben",
+                "Beide unteren Längslaschen der Seitenprofile (blau/Tal) nach aussen umlegen und plan".to_string(),
+                "auf die Felder L/R der Grundkarte kleben - die Ebenen bleiben unten frei beweglich.".to_string(),
             ),
             (
                 "6. Trocknen & 180°-Klapp-Test",
@@ -1116,6 +1148,8 @@ fn build_assembly_guide_page(doc: &Document, w_mm: f64, h_mm: f64) -> String {
     );
     let glue_desc = if has_gable {
         "Klebeziel auf Grundkarte (1L / 1R)".to_string()
+    } else if has_cross_model {
+        "Klebeziel (Tunnel-Seitenwände / Grundkarte)".to_string()
     } else if slice_count > 1 {
         format!("Klebeziel auf Grundkarte (1L/1R .. {slice_count}L/{slice_count}R)")
     } else {

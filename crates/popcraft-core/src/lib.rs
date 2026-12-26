@@ -2349,9 +2349,57 @@ impl Document {
         panels
     }
 
+    /// Returns `(left_wall_id, right_wall_id)` if `m` is a `FloatingPlane` framed by matching
+    /// left and right `SideWall` panels (a 1-DOF accordion tunnel book).
+    ///
+    /// In a tunnel book, each layer folds forward along its center vertical crease and lifts off
+    /// the base card as the card closes, so layers MUST glue to the inner faces of the side walls
+    /// rather than to the base card itself.
+    pub fn tunnel_sidewalls_for(&self, m: &Mechanism) -> Option<(MechanismId, MechanismId)> {
+        let MechanismKind::FloatingPlane {
+            y_origin, width, ..
+        } = m.kind
+        else {
+            return None;
+        };
+        let half_w = width * 0.5;
+        let matches_wall = |other: &Mechanism, want_right: bool| -> bool {
+            if let MechanismKind::SideWall {
+                is_right,
+                x_offset,
+                y_min,
+                y_max,
+                ..
+            } = other.kind
+            {
+                is_right == want_right
+                    && (x_offset - half_w).abs() < 2.0
+                    && y_origin >= y_min - 1.0
+                    && y_origin <= y_max + 1.0
+            } else {
+                false
+            }
+        };
+        let left = self.mechanisms.iter().find(|o| matches_wall(o, false))?.id;
+        let right = self.mechanisms.iter().find(|o| matches_wall(o, true))?.id;
+        Some((left, right))
+    }
+
+    /// Returns the glue-target quads for `m` on the base card spread.
+    ///
+    /// Returns an empty list for `FloatingPlane` layers inside a `SideWall` tunnel, because
+    /// those layers attach to the side walls instead of the base card.
+    pub fn glue_targets_on_spread_for(&self, m: &Mechanism) -> Vec<GlueTarget2D> {
+        if self.tunnel_sidewalls_for(m).is_some() {
+            return Vec::new();
+        }
+        m.glue_targets_on_spread(self.card.glue_tab_width_mm)
+    }
+
     /// Generates the flat 2D cut-and-fold pattern piece for `m`, embedding glue-target
-    /// footprints of any child mechanisms mounted directly onto `m`'s top deck and applying
-    /// any alpha-extracted die-cut silhouette contours stored on the document.
+    /// footprints of any child mechanisms mounted directly onto `m`'s top deck (or onto
+    /// tunnel `SideWall` inner faces) and applying any alpha-extracted die-cut silhouette
+    /// contours stored on the document.
     pub fn cut_piece_2d_with_targets(&self, m: &Mechanism) -> CutPiece2D {
         let tab_w = self.card.glue_tab_width_mm;
         let mut piece = m.cut_piece_2d(tab_w);
@@ -2444,73 +2492,219 @@ impl Document {
                 }
             }
             MechanismKind::FloatingPlane { width, height, .. } => {
-                if let Some(ref slot) = m.texture_slot {
-                    let outer_opt = self.contour_for(slot).filter(|c| c.len() >= 4);
-                    let holes = self.holes_for(slot);
-                    if let Some(contour) = outer_opt {
-                        // Replace upper silhouette cut segments (y < height - 1e-3) with exact die-cut contour
-                        piece.segments.retain(|seg| {
-                            seg.kind != LineKind::Cut
-                                || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
-                        });
-                        let n = contour.len();
-                        for i in 0..n {
-                            let a = contour[i];
-                            let b = contour[(i + 1) % n];
-                            let pa = Vec2::new(a.x * width, a.y * height);
-                            let pb = Vec2::new(b.x * width, b.y * height);
-                            if pa.y < height - 0.5 || pb.y < height - 0.5 {
+                let outer_opt = m
+                    .texture_slot
+                    .as_ref()
+                    .and_then(|slot| self.contour_for(slot))
+                    .filter(|c| c.len() >= 4);
+                let holes = m
+                    .texture_slot
+                    .as_ref()
+                    .map_or(&[][..], |slot| self.holes_for(slot));
+
+                if let Some(contour) = outer_opt {
+                    // Replace upper silhouette cut segments (y < height - 1e-3) with exact die-cut contour
+                    piece.segments.retain(|seg| {
+                        seg.kind != LineKind::Cut
+                            || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
+                    });
+                    let n = contour.len();
+                    for i in 0..n {
+                        let a = contour[i];
+                        let b = contour[(i + 1) % n];
+                        let pa = Vec2::new(a.x * width, a.y * height);
+                        let pb = Vec2::new(b.x * width, b.y * height);
+                        if pa.y < height - 0.5 || pb.y < height - 0.5 {
+                            piece.segments.push(Segment2D {
+                                a: pa,
+                                b: pb,
+                                kind: LineKind::Cut,
+                            });
+                        }
+                    }
+                }
+
+                // Clip center vertical valley fold so it never crosses empty sky or open cutout holes
+                if outer_opt.is_some() || !holes.is_empty() {
+                    let half_w = width * 0.5;
+                    piece.segments.retain(|seg| {
+                        !(seg.kind == LineKind::Valley
+                            && (seg.a.x - half_w).abs() < 1e-3
+                            && (seg.b.x - half_w).abs() < 1e-3)
+                    });
+                    let mut spans = if let Some(contour) = outer_opt {
+                        vertical_polygon_intervals(0.5, contour, height)
+                    } else {
+                        vec![(0.0, height)]
+                    };
+                    for hole in holes {
+                        let hole_spans = vertical_polygon_intervals(0.5, hole, height);
+                        spans = subtract_intervals(spans, &hole_spans);
+                    }
+                    for (y0, y1) in spans {
+                        let cy0 = y0.clamp(0.0, height);
+                        let cy1 = y1.clamp(0.0, height);
+                        if cy1 - cy0 >= 0.5 {
+                            piece.segments.push(Segment2D {
+                                a: Vec2::new(half_w, cy0),
+                                b: Vec2::new(half_w, cy1),
+                                kind: LineKind::Valley,
+                            });
+                        }
+                    }
+                }
+
+                // If framed by matching SideWalls (accordion tunnel book), replace bottom
+                // base-card glue flaps with left/right vertical side glue tabs matching the
+                // true 3D attachment lines on Tunnelwand L and R.
+                if self.tunnel_sidewalls_for(m).is_some() {
+                    piece.segments.retain(|seg| seg.a.y <= height + 1e-3 && seg.b.y <= height + 1e-3);
+                    for seg in &mut piece.segments {
+                        if seg.kind == LineKind::Valley
+                            && (seg.a.y - height).abs() < 1e-3
+                            && (seg.b.y - height).abs() < 1e-3
+                        {
+                            seg.kind = LineKind::Cut;
+                        }
+                        seg.a.x += tab_w;
+                        seg.b.x += tab_w;
+                    }
+                    piece.annotations.retain(|(pos, _)| pos.y <= height + 1e-3);
+                    for (pos, _) in &mut piece.annotations {
+                        pos.x += tab_w;
+                    }
+                    piece.glue_tab_fills.clear();
+                    piece.width = width + 2.0 * tab_w;
+                    piece.height = height;
+                    piece.texture_rect = Some((tab_w, 0.0, width, height));
+
+                    let tab_fill = Rgb::new(240, 232, 214);
+                    let bridge_fill = Rgb::new(222, 216, 200);
+                    let bridge_h = 14.0_f64.min(height * 0.25).max(8.0);
+
+                    for is_right in [false, true] {
+                        let (y_top, y_bot, bridge_x_inner) = if let Some(contour) = outer_opt {
+                            let edge_ys: Vec<f64> = contour
+                                .iter()
+                                .filter(|p| if is_right { p.x >= 0.965 } else { p.x <= 0.035 })
+                                .map(|p| (p.y * height).clamp(0.0, height))
+                                .collect();
+                            let (mut emin, mut emax) = (f64::INFINITY, f64::NEG_INFINITY);
+                            for &ey in &edge_ys {
+                                emin = emin.min(ey);
+                                emax = emax.max(ey);
+                            }
+                            if !edge_ys.is_empty() && emax - emin >= 12.0 {
+                                (emin, emax, None)
+                            } else {
+                                let y0 = (height - bridge_h).max(0.0);
+                                let inner_u = contour
+                                    .iter()
+                                    .filter(|p| p.y * height >= y0 - 4.0)
+                                    .map(|p| p.x)
+                                    .fold(if is_right { 0.0_f64 } else { 1.0_f64 }, |acc, ux| {
+                                        if is_right { acc.max(ux) } else { acc.min(ux) }
+                                    });
+                                let inner_x = (inner_u * width).clamp(0.0, width);
+                                (y0, height, Some(inner_x))
+                            }
+                        } else {
+                            (0.0, height, None)
+                        };
+
+                        let fold_x = if is_right { tab_w + width } else { tab_w };
+                        let outer_x = if is_right { tab_w + width + tab_w } else { 0.0 };
+
+                        // Optional slim connector bridge for freestanding cutout layers (02/03/04)
+                        if let Some(ix) = bridge_x_inner {
+                            let ax = tab_w + ix;
+                            let gap = (fold_x - ax).abs();
+                            if gap > 0.5 {
+                                let bx0 = ax.min(fold_x);
+                                let bx1 = ax.max(fold_x);
+                                piece.glue_tab_fills.push((
+                                    [
+                                        Vec2::new(bx0, y_top),
+                                        Vec2::new(bx1, y_top),
+                                        Vec2::new(bx1, y_bot),
+                                        Vec2::new(bx0, y_bot),
+                                    ],
+                                    bridge_fill,
+                                ));
                                 piece.segments.push(Segment2D {
-                                    a: pa,
-                                    b: pb,
+                                    a: Vec2::new(bx0, y_top),
+                                    b: Vec2::new(bx1, y_top),
+                                    kind: LineKind::Cut,
+                                });
+                                piece.segments.push(Segment2D {
+                                    a: Vec2::new(bx0, y_bot),
+                                    b: Vec2::new(bx1, y_bot),
                                     kind: LineKind::Cut,
                                 });
                             }
-                        }
-                    }
-
-                    // Clip center vertical valley fold so it never crosses empty sky or open cutout holes
-                    if outer_opt.is_some() || !holes.is_empty() {
-                        let half_w = width * 0.5;
-                        piece.segments.retain(|seg| {
-                            !(seg.kind == LineKind::Valley
-                                && (seg.a.x - half_w).abs() < 1e-3
-                                && (seg.b.x - half_w).abs() < 1e-3)
-                        });
-                        let mut spans = if let Some(contour) = outer_opt {
-                            vertical_polygon_intervals(0.5, contour, height)
                         } else {
-                            vec![(0.0, height)]
-                        };
-                        for hole in holes {
-                            let hole_spans = vertical_polygon_intervals(0.5, hole, height);
-                            spans = subtract_intervals(spans, &hole_spans);
+                            // Trim any vertical outer cut segment that coincides with the new fold hinge
+                            piece.segments.retain(|seg| {
+                                !(seg.kind == LineKind::Cut
+                                    && (seg.a.x - fold_x).abs() < 1.0
+                                    && (seg.b.x - fold_x).abs() < 1.0
+                                    && seg.a.y.min(seg.b.y) >= y_top - 1.0
+                                    && seg.a.y.max(seg.b.y) <= y_bot + 1.0)
+                            });
                         }
-                        for (y0, y1) in spans {
-                            let cy0 = y0.clamp(0.0, height);
-                            let cy1 = y1.clamp(0.0, height);
-                            if cy1 - cy0 >= 0.5 {
-                                piece.segments.push(Segment2D {
-                                    a: Vec2::new(half_w, cy0),
-                                    b: Vec2::new(half_w, cy1),
-                                    kind: LineKind::Valley,
-                                });
-                            }
-                        }
+
+                        // Vertical Mountain fold hinge + outward side glue tab (glues to SideWall inner face)
+                        let tx0 = fold_x.min(outer_x);
+                        let tx1 = fold_x.max(outer_x);
+                        piece.glue_tab_fills.push((
+                            [
+                                Vec2::new(tx0, y_top),
+                                Vec2::new(tx1, y_top),
+                                Vec2::new(tx1, y_bot),
+                                Vec2::new(tx0, y_bot),
+                            ],
+                            tab_fill,
+                        ));
+                        piece.segments.push(Segment2D {
+                            a: Vec2::new(fold_x, y_top),
+                            b: Vec2::new(fold_x, y_bot),
+                            kind: LineKind::Mountain,
+                        });
+                        piece.segments.push(Segment2D {
+                            a: Vec2::new(fold_x, y_top),
+                            b: Vec2::new(outer_x, y_top),
+                            kind: LineKind::Cut,
+                        });
+                        piece.segments.push(Segment2D {
+                            a: Vec2::new(outer_x, y_top),
+                            b: Vec2::new(outer_x, y_bot),
+                            kind: LineKind::Cut,
+                        });
+                        piece.segments.push(Segment2D {
+                            a: Vec2::new(outer_x, y_bot),
+                            b: Vec2::new(fold_x, y_bot),
+                            kind: LineKind::Cut,
+                        });
+                        let tag = if is_right { "R" } else { "L" };
+                        piece.annotations.push((
+                            Vec2::new(f64::midpoint(fold_x, outer_x), f64::midpoint(y_top, y_bot)),
+                            format!("{}{tag}", m.id.0),
+                        ));
                     }
                 }
             }
             MechanismKind::SideWall {
+                is_right,
+                x_offset,
                 y_min,
                 y_max,
                 height,
-                ..
             } => {
+                let wall_len = (y_max - y_min).max(1.0);
                 if let Some(ref slot) = m.texture_slot
                     && let Some(contour) = self.contour_for(slot)
                     && contour.len() >= 4
                 {
-                    let wall_len = (y_max - y_min).max(1.0);
                     piece.segments.retain(|seg| {
                         seg.kind != LineKind::Cut
                             || (seg.a.y >= height - 1e-3 && seg.b.y >= height - 1e-3)
@@ -2528,6 +2722,48 @@ impl Document {
                                 kind: LineKind::Cut,
                             });
                         }
+                    }
+                }
+
+                // Embed vertical glue-target strips for every tunnel FloatingPlane layer attached
+                // to this SideWall (coordinates match printed exterior & horizontally mirrored
+                // Duplex inner face: Left wall has back at x=0, Right wall has front at x=0).
+                let strip_w = tab_w.min(6.5);
+                let tag = if is_right { "R" } else { "L" };
+                for other in &self.mechanisms {
+                    if let MechanismKind::FloatingPlane {
+                        y_origin,
+                        width,
+                        height: layer_h,
+                        ..
+                    } = other.kind
+                        && (x_offset - width * 0.5).abs() < 2.0
+                        && y_origin >= y_min - 1.0
+                        && y_origin <= y_max + 1.0
+                    {
+                        let x_line = if is_right {
+                            (y_origin - y_min).clamp(0.0, wall_len)
+                        } else {
+                            (y_max - y_origin).clamp(0.0, wall_len)
+                        };
+                        let (x0, x1) = if x_line + strip_w <= wall_len + 1e-3 {
+                            (x_line, (x_line + strip_w).min(wall_len))
+                        } else {
+                            ((x_line - strip_w).max(0.0), x_line)
+                        };
+                        let th = layer_h.clamp(1.0, height);
+                        let y0 = (height - th).max(0.0);
+                        piece.embedded_targets.push(GlueTarget2D {
+                            id: other.id,
+                            label: format!("{}{tag}", other.id.0),
+                            color: other.color,
+                            quad: [
+                                Vec2::new(x0, y0),
+                                Vec2::new(x1, y0),
+                                Vec2::new(x1, height),
+                                Vec2::new(x0, height),
+                            ],
+                        });
                     }
                 }
             }
@@ -3699,12 +3935,22 @@ mod tests {
             },
         );
 
+        doc.add_mechanism(
+            "Right",
+            Rgb::new(200, 180, 150),
+            MechanismKind::SideWall {
+                is_right: true,
+                x_offset: 52.0,
+                y_min: 42.0,
+                y_max: 120.0,
+                height: 88.0,
+            },
+        );
+
         for deg in (0..=180).step_by(15) {
             let theta = f64::from(deg).to_radians();
             let front_panels = doc.evaluate_mechanism_3d(&doc.mechanisms[0], theta);
             let left_panels = doc.evaluate_mechanism_3d(&doc.mechanisms[1], theta);
-            // Collect left-half front vertices and verify max horizontal span == 52.0 mm
-            // and left outer corner matches SideWall front-bottom corner exactly.
             let sw_front_bot = left_panels[0].vertices[0];
             let has_matching_corner = front_panels
                 .iter()
@@ -3712,6 +3958,30 @@ mod tests {
                 .any(|v| v.dist(sw_front_bot) < 1e-6);
             assert!(has_matching_corner, "Front and SideWall detached at {deg}°");
         }
+
+        // Tunnel layer must attach to SideWalls (no base-card glue target), with side glue tabs
+        // on the FloatingPlane and matching embedded target strips on both SideWalls.
+        assert!(doc.tunnel_sidewalls_for(&doc.mechanisms[0]).is_some());
+        assert_eq!(doc.glue_targets_on_spread_for(&doc.mechanisms[0]).len(), 0);
+        assert_eq!(doc.glue_targets_on_spread_for(&doc.mechanisms[1]).len(), 1);
+        assert_eq!(doc.glue_targets_on_spread_for(&doc.mechanisms[2]).len(), 1);
+
+        let front_piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[0]);
+        assert!((front_piece.width - (104.0 + 16.0)).abs() < 1e-3);
+        assert!((front_piece.height - 88.0).abs() < 1e-3);
+        let tab_labels: Vec<&str> = front_piece
+            .annotations
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert!(tab_labels.contains(&"1L") && tab_labels.contains(&"1R"));
+
+        let left_piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[1]);
+        let right_piece = doc.cut_piece_2d_with_targets(&doc.mechanisms[2]);
+        assert_eq!(left_piece.embedded_targets.len(), 1);
+        assert_eq!(left_piece.embedded_targets[0].label, "1L");
+        assert_eq!(right_piece.embedded_targets.len(), 1);
+        assert_eq!(right_piece.embedded_targets[0].label, "1R");
     }
 
     #[test]

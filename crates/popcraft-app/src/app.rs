@@ -1564,13 +1564,12 @@ impl PopCraftApp {
         let mut hit_selected: Option<MechanismId> = None;
 
         // Glue targets on base card (root mechanisms only; nested children show on parent deck)
-        let tab_w = self.engine.doc.card.glue_tab_width_mm;
         for m in &self.engine.doc.mechanisms {
             if m.parent.is_some() {
                 continue;
             }
             let is_sel = self.selected == Some(m.id);
-            for gt in m.glue_targets_on_spread(tab_w) {
+            for gt in self.engine.doc.glue_targets_on_spread_for(m) {
                 let pts: Vec<Pos2> = gt
                     .quad
                     .iter()
