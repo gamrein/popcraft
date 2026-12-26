@@ -174,13 +174,13 @@ pub fn generate_popup_from_png_images(
             extract_alpha_contours_with_holes(&working, opts.alpha_threshold, opts.simplify_px);
         total_holes += contour_set.holes.len();
 
-        // Keep white sticker border crisp; only bleed subtle edge pixels when no white border was added.
+        // Keep true RGBA alpha so the 3D viewport lets you see straight through front layers
+        // into deeper layers (PDF export automatically adds edge bleed and white background).
         if offset_px < 0.5 {
             working.dilate_bleed(2);
         }
-        let printable = working.composite_on_rgb(opts.paper_bg);
         let slot = format!("layer_{}", idx + 1);
-        doc.set_texture(&slot, encode_png_base64(&printable));
+        doc.set_texture(&slot, encode_png_base64(&working));
         if contour_set.outer.len() >= 4 || !contour_set.holes.is_empty() {
             doc.set_contour_with_holes(&slot, contour_set.outer, contour_set.holes);
         }
@@ -268,8 +268,7 @@ pub fn append_png_layer_to_document(
     };
     let contour_set = extract_alpha_contours_with_holes(&working, alpha_threshold, 1.8);
     let hole_count = contour_set.holes.len();
-    let printable = working.composite_on_rgb([245, 239, 228]);
-    doc.set_texture(&slot, encode_png_base64(&printable));
+    doc.set_texture(&slot, encode_png_base64(&working));
     if contour_set.outer.len() >= 4 || hole_count > 0 {
         doc.set_contour_with_holes(&slot, contour_set.outer, contour_set.holes);
     }
@@ -338,5 +337,20 @@ mod tests {
         assert!(issues.is_empty(), "layered tunnel must validate cleanly: {issues:?}");
         let collisions = res.doc.check_collisions();
         assert!(collisions.is_empty(), "layered tunnel must not collide: {collisions:?}");
+
+        // Embedded arch layer must retain alpha = 0 inside the viewing window for 3D see-through preview
+        let layer2 = res
+            .doc
+            .textures
+            .iter()
+            .find(|t| t.slot == "layer_2")
+            .expect("layer_2 embedded texture");
+        let png = crate::image_codec::base64_decode(&layer2.png_base64).expect("base64");
+        let decoded = crate::image_codec::decode_image_bytes(&png).expect("png");
+        assert_eq!(
+            decoded.get_pixel(40, 44)[3],
+            0,
+            "arch hole must stay transparent in embedded RGBA PNG for 3D preview"
+        );
     }
 }
