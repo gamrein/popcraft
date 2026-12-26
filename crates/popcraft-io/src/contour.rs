@@ -14,6 +14,185 @@ pub struct AlphaContourSet {
     pub holes: Vec<Vec<Vec2>>,
 }
 
+/// Removes isolated tiny opaque islands ("speckles") smaller than `min_area_px` (always keeping
+/// the largest connected component) and zeros out faint translucent pixels below `alpha_threshold`.
+///
+/// Prevents stray dust pixels in AI-generated/cutout PNGs from creating floating dots or edge bleed.
+pub fn clean_alpha_speckles(
+    img: &TextureImage,
+    alpha_threshold: u8,
+    min_area_px: usize,
+) -> TextureImage {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let total = w * h;
+    let mut visited = vec![false; total];
+    let mut keep = vec![false; total];
+    let mut comp = Vec::new();
+    let mut stack = Vec::new();
+    let mut largest_comp: Vec<usize> = Vec::new();
+
+    for start in 0..total {
+        if visited[start] || img.rgba[start * 4 + 3] < alpha_threshold {
+            continue;
+        }
+        visited[start] = true;
+        comp.clear();
+        stack.push(start);
+        while let Some(idx) = stack.pop() {
+            comp.push(idx);
+            let x = idx % w;
+            let y = idx / w;
+            if x > 0 && !visited[idx - 1] && img.rgba[(idx - 1) * 4 + 3] >= alpha_threshold {
+                visited[idx - 1] = true;
+                stack.push(idx - 1);
+            }
+            if x + 1 < w && !visited[idx + 1] && img.rgba[(idx + 1) * 4 + 3] >= alpha_threshold {
+                visited[idx + 1] = true;
+                stack.push(idx + 1);
+            }
+            if y > 0 && !visited[idx - w] && img.rgba[(idx - w) * 4 + 3] >= alpha_threshold {
+                visited[idx - w] = true;
+                stack.push(idx - w);
+            }
+            if y + 1 < h && !visited[idx + w] && img.rgba[(idx + w) * 4 + 3] >= alpha_threshold {
+                visited[idx + w] = true;
+                stack.push(idx + w);
+            }
+        }
+        if comp.len() >= min_area_px {
+            for &idx in &comp {
+                keep[idx] = true;
+            }
+        }
+        if comp.len() > largest_comp.len() {
+            largest_comp.clone_from(&comp);
+        }
+    }
+
+    // Always keep at least the largest opaque component even on very small icons/tests.
+    for idx in largest_comp {
+        keep[idx] = true;
+    }
+
+    let mut out = img.rgba.clone();
+    for (idx, &is_kept) in keep.iter().enumerate() {
+        if !is_kept {
+            let p = idx * 4;
+            out[p] = 0;
+            out[p + 1] = 0;
+            out[p + 2] = 0;
+            out[p + 3] = 0;
+        }
+    }
+    TextureImage::new(img.width, img.height, out).unwrap_or_else(|| img.clone())
+}
+
+/// Extends floating die-cut artwork downward to the bottom fold line (`y = height - 1`) using
+/// a soft, shadow-tinted ground base sampled directly from the artwork's lower edge so cut pieces
+/// stay securely attached to their `L`/`R` glue tabs. Returns `true` if a bridge was added.
+pub fn add_ground_bridge(img: &TextureImage, alpha_threshold: u8) -> (TextureImage, bool) {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 4 || h < 8 {
+        return (img.clone(), false);
+    }
+
+    // Find lowest opaque pixel per column and overall vertical span
+    let mut col_bottom = vec![None::<usize>; w];
+    let mut max_y = 0usize;
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            if img.rgba[(y * w + x) * 4 + 3] >= alpha_threshold {
+                col_bottom[x] = Some(y);
+                max_y = max_y.max(y);
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+            }
+        }
+    }
+    if min_x >= max_x {
+        return (img.clone(), false);
+    }
+    // Check whether BOTH halves already touch near the bottom edge (with a tiny margin).
+    let touch_y = h.saturating_sub(4);
+    let mid = w / 2;
+    let left_touches = col_bottom[..mid].iter().any(|b| b.is_some_and(|y| y >= touch_y));
+    let right_touches = col_bottom[mid..].iter().any(|b| b.is_some_and(|y| y >= touch_y));
+    if left_touches && right_touches {
+        return (img.clone(), false);
+    }
+
+    // Sample average RGB color along the bottom contour band of the artwork (slightly darkened for depth)
+    let sample_top = max_y.saturating_sub((h / 12).max(6));
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for y in sample_top..=max_y {
+        for x in min_x..=max_x {
+            let p = (y * w + x) * 4;
+            if img.rgba[p + 3] >= alpha_threshold {
+                sum[0] += u64::from(img.rgba[p]);
+                sum[1] += u64::from(img.rgba[p + 1]);
+                sum[2] += u64::from(img.rgba[p + 2]);
+                count += 1;
+            }
+        }
+    }
+    let bridge_rgb = if count > 0 {
+        [
+            ((sum[0] as f64 / count as f64) * 0.86).clamp(0.0, 255.0) as u8,
+            ((sum[1] as f64 / count as f64) * 0.86).clamp(0.0, 255.0) as u8,
+            ((sum[2] as f64 / count as f64) * 0.86).clamp(0.0, 255.0) as u8,
+        ]
+    } else {
+        [108, 122, 92]
+    };
+
+    // Determine bridge X range: keep it inside the artwork footprint and ensure it spans smoothly
+    // beneath any column that exists, extending slightly across the center fold only if needed.
+    let pad = (w / 40).max(2);
+    let mut bx0 = min_x.saturating_add(pad);
+    let mut bx1 = max_x.saturating_sub(pad);
+    if bx0 >= bx1 {
+        bx0 = min_x;
+        bx1 = max_x;
+    }
+
+    let mut out = img.rgba.clone();
+    // Fill vertically down from each column's lowest opaque pixel (or from bridge top line when
+    // bridging a small gap under a concave underside like a river arch).
+    let base_fill_top = max_y.saturating_sub((h / 20).max(4));
+    for (x, &cb) in col_bottom.iter().enumerate().take(bx1 + 1).skip(bx0) {
+        let top_y = cb.unwrap_or(base_fill_top);
+        if top_y >= h {
+            continue;
+        }
+        // Use a subtle vertical gradient darker at the fold crease
+        let span = (h - 1).saturating_sub(top_y).max(1) as f64;
+        for y in top_y..h {
+            let p = (y * w + x) * 4;
+            if out[p + 3] < alpha_threshold {
+                let t = (y - top_y) as f64 / span;
+                let shade = 1.0 - 0.14 * t;
+                out[p] = (f64::from(bridge_rgb[0]) * shade).clamp(0.0, 255.0) as u8;
+                out[p + 1] = (f64::from(bridge_rgb[1]) * shade).clamp(0.0, 255.0) as u8;
+                out[p + 2] = (f64::from(bridge_rgb[2]) * shade).clamp(0.0, 255.0) as u8;
+                out[p + 3] = 255;
+            }
+        }
+    }
+
+    (
+        TextureImage::new(img.width, img.height, out).unwrap_or_else(|| img.clone()),
+        true,
+    )
+}
+
 /// Expands an RGBA8 alpha silhouette by `offset_px` pixels using a circular disk kernel,
 /// filling the added border with crisp opaque white (`#FFFFFF`) so delicate cutouts become
 /// sturdy sticker-style craft pieces. Original opaque artwork is preserved on top.
@@ -508,5 +687,50 @@ mod tests {
         assert_eq!(cp, [220, 40, 40, 255]);
         // Distant corner stays transparent
         assert_eq!(bordered.get_pixel(2, 2)[3], 0);
+    }
+
+    #[test]
+    fn clean_alpha_speckles_removes_isolated_dust() {
+        let w = 32u32;
+        let h = 32u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        // Main body: 14x14 = 196 px
+        for y in 6..20 {
+            for x in 6..20 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[90, 140, 80, 255]);
+            }
+        }
+        // Stray 2x2 dust speckle = 4 px
+        for y in 26..28 {
+            for x in 26..28 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[120, 120, 120, 255]);
+            }
+        }
+        let img = TextureImage::new(w, h, rgba).expect("speckled");
+        let cleaned = clean_alpha_speckles(&img, 24, 30);
+        assert_eq!(cleaned.get_pixel(12, 12)[3], 255, "main body preserved");
+        assert_eq!(cleaned.get_pixel(26, 26)[3], 0, "tiny dust speckle removed");
+    }
+
+    #[test]
+    fn add_ground_bridge_anchors_floating_layer_to_bottom() {
+        let w = 40u32;
+        let h = 40u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        // Floating meadow patch in y = 12..24 (leaves 16 px gap at bottom)
+        for y in 12..24 {
+            for x in 8..32 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[84, 132, 74, 255]);
+            }
+        }
+        let img = TextureImage::new(w, h, rgba).expect("floating");
+        let (bridged, added) = add_ground_bridge(&img, 24);
+        assert!(added, "expected bridge to be added");
+        assert_eq!(bridged.get_pixel(14, 39)[3], 255, "left half anchored at bottom");
+        assert_eq!(bridged.get_pixel(26, 39)[3], 255, "right half anchored at bottom");
+        assert_eq!(bridged.get_pixel(2, 2)[3], 0, "upper sky remains transparent");
     }
 }

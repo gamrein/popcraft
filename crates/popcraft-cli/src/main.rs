@@ -1,7 +1,7 @@
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, Severity};
 use popcraft_io::{
-    AutoPopupMode, AutoPopupOptions, BaseCardStyle, LayeredPngOptions, OrthoView, detect_is_z_up,
-    generate_popup_from_model, generate_popup_from_png_files, load_textured_model,
+    AutoPopupMode, AutoPopupOptions, BaseCardStyle, BorderStyle, LayeredPngOptions, OrthoView,
+    detect_is_z_up, generate_popup_from_model, generate_popup_from_png_files, load_textured_model,
     load_textured_obj, write_contact_sheet_png, write_pdf, write_project, write_svg,
     write_textured_popup_pdf,
 };
@@ -72,7 +72,7 @@ fn main() {
         "layer" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--offset-mm 1.5] [--tunnel]"
+                    "Usage: popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--border edge|white|none] [--offset-mm 1.2] [--tunnel] [--no-bridge] [--no-cleanup]"
                 );
                 process::exit(1);
             }
@@ -89,7 +89,7 @@ fn main() {
                 "  popcraft-cli import <model.obj|glb|zip> [output_dir] [--mode auto|multi|slices|cross|house] [--layers 3] [--yaw 0..3] [--swap-yz|--auto-up] [--base top|meadow|neutral]"
             );
             println!(
-                "  popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--offset-mm 1.5] [--tunnel]"
+                "  popcraft-cli layer <hinten.png> [mitte.png vorne.png ...] [--out examples/layered] [--border edge|white|none] [--offset-mm 1.2] [--tunnel] [--no-bridge] [--no-cleanup]"
             );
         }
     }
@@ -565,8 +565,11 @@ fn run_import(model_path: &Path, extra_args: &[String]) {
 fn run_layer(args: &[String]) {
     let mut paths: Vec<&Path> = Vec::new();
     let mut out_dir_str = "examples/layered".to_string();
-    let mut offset_mm = 1.5_f64;
+    let mut border_style = BorderStyle::EdgeBleed;
+    let mut offset_mm = 1.2_f64;
     let mut include_side_walls = false;
+    let mut ground_bridge = true;
+    let mut speckle_cleanup = true;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -580,9 +583,27 @@ fn run_layer(args: &[String]) {
                 out_dir_str.clone_from(val);
                 i += 1;
             }
+            "--border" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Fehlender Wert für --border (erlaubt: edge|white|none)");
+                    process::exit(1);
+                };
+                border_style = match val.as_str() {
+                    "edge" => BorderStyle::EdgeBleed,
+                    "white" => BorderStyle::WhiteSticker,
+                    "none" => BorderStyle::None,
+                    other => {
+                        eprintln!(
+                            "Ungültiger Wert für --border: '{other}' (erlaubt: edge|white|none)"
+                        );
+                        process::exit(1);
+                    }
+                };
+                i += 1;
+            }
             "--offset-mm" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("Fehlender Wert für --offset-mm (z. B. 1.5)");
+                    eprintln!("Fehlender Wert für --offset-mm (z. B. 1.2)");
                     process::exit(1);
                 };
                 let Ok(v) = val.parse::<f64>() else {
@@ -594,6 +615,12 @@ fn run_layer(args: &[String]) {
             }
             "--tunnel" => {
                 include_side_walls = true;
+            }
+            "--no-bridge" => {
+                ground_bridge = false;
+            }
+            "--no-cleanup" => {
+                speckle_cleanup = false;
             }
             other if other.starts_with('-') => {
                 eprintln!("Unbekannte Option: '{other}'");
@@ -618,7 +645,10 @@ fn run_layer(args: &[String]) {
     };
     let opts = LayeredPngOptions {
         title,
+        border_style,
         offset_mm,
+        speckle_cleanup,
+        ground_bridge,
         include_side_walls,
         ..LayeredPngOptions::default()
     };
@@ -649,13 +679,19 @@ fn run_layer(args: &[String]) {
         process::exit(1);
     }
 
+    let border_label = match border_style {
+        BorderStyle::EdgeBleed => "Edge-Bleed (kein weisser Rand)".to_string(),
+        BorderStyle::WhiteSticker => format!("Weisser Sticker-Rand ({offset_mm:.1} mm)"),
+        BorderStyle::None => "Direkt-Schnitt".to_string(),
+    };
     let issues = res.doc.validate();
     let collisions = res.doc.check_collisions();
     println!(
-        "PNG-Ebenen importiert: {} Ebene(n), {} Innen-Ausschnitt(e), Sticker-Rand {:.1} mm | Validierung: {} Hinweise | Kollisionen: {}",
+        "PNG-Ebenen importiert: {} Ebene(n), {} Innen-Ausschnitt(e), {} Boden-Brücke(n), Rand: {} | Validierung: {} Hinweise | Kollisionen: {}",
         res.layer_count,
         res.hole_count,
-        offset_mm,
+        res.bridged_count,
+        border_label,
         issues.len(),
         collisions.len()
     );

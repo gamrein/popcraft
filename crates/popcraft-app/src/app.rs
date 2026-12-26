@@ -276,12 +276,12 @@ impl PopCraftApp {
                         .unwrap_or("PNG-Ebene")
                         .to_string();
                     let (id, holes) =
-                        append_png_layer_to_document(&mut self.engine.doc, name.clone(), &img, 1.5, 24);
+                        append_png_layer_to_document(&mut self.engine.doc, name.clone(), &img, 0.0, 24);
                     self.selected = Some(id);
                     self.textures_dirty = true;
                     self.dirty = true;
                     self.status_msg = format!(
-                        "PNG-Ebene '{name}' hinzugefügt ({holes} Innen-Ausschnitt(e), 1.5 mm Sticker-Rand)."
+                        "PNG-Ebene '{name}' hinzugefügt ({holes} Innen-Ausschnitt(e), nahtloser Edge-Bleed)."
                     );
                 }
                 Err(err) => self.status_msg = format!("Bild-Fehler: {err}"),

@@ -12,24 +12,45 @@ use std::path::Path;
 use popcraft_core::{CardSpec, Document, MechanismKind, Rgb, SilhouetteKind};
 
 use crate::IoError;
-use crate::contour::{extract_alpha_contours_with_holes, offset_alpha_mask};
+use crate::contour::{
+    add_ground_bridge, clean_alpha_speckles, extract_alpha_contours_with_holes, offset_alpha_mask,
+};
 use crate::image_codec::{decode_image_file, encode_png_base64};
 use crate::texture::TextureImage;
+
+/// Cutting border style for flat 2D PNG pop-up layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyle {
+    /// Clean transparent edges in 3D (no white halo); PDF automatically extends matching
+    /// artwork edge colors (full-bleed) outside the cut line so no white paper flashes.
+    #[default]
+    EdgeBleed,
+    /// Rounded opaque white sticker-style cutting margin around the artwork (`offset_mm`).
+    WhiteSticker,
+    /// Tight die-cut strictly on the artwork silhouette with no extra border.
+    None,
+}
 
 /// Options controlling direct 2D PNG layer / tunnel-book import.
 #[derive(Debug, Clone)]
 pub struct LayeredPngOptions {
     pub title: String,
     pub card: CardSpec,
-    /// White sticker cutting border width around opaque artwork, in mm (`0.0` disables).
+    /// Cutting border style (default: [`BorderStyle::EdgeBleed`] for seamless 3D depth).
+    pub border_style: BorderStyle,
+    /// Extra border width in mm when using [`BorderStyle::WhiteSticker`].
     pub offset_mm: f64,
     /// Alpha threshold (`1..=254`) separating artwork from transparent background.
     pub alpha_threshold: u8,
     /// Douglas-Peucker contour simplification tolerance, in pixels.
     pub simplify_px: f64,
+    /// Remove stray isolated dust pixels before tracing silhouettes.
+    pub speckle_cleanup: bool,
+    /// Connect floating mid-air layers downward to the bottom fold line with a muted ground base.
+    pub ground_bridge: bool,
     /// Add matching left/right `SideWall` strips framing the layers like a Tunnel Book.
     pub include_side_walls: bool,
-    /// Cardstock color composited behind transparent regions for crisp 1:1 print output.
+    /// Cardstock color reference (retained for API compatibility).
     pub paper_bg: [u8; 3],
 }
 
@@ -38,9 +59,12 @@ impl Default for LayeredPngOptions {
         Self {
             title: "PopCraft Layered Tunnel".to_string(),
             card: CardSpec::default(),
-            offset_mm: 1.5,
+            border_style: BorderStyle::EdgeBleed,
+            offset_mm: 1.2,
             alpha_threshold: 24,
             simplify_px: 1.8,
+            speckle_cleanup: true,
+            ground_bridge: true,
             include_side_walls: false,
             paper_bg: [245, 239, 228],
         }
@@ -53,6 +77,7 @@ pub struct LayeredPngResult {
     pub doc: Document,
     pub layer_count: usize,
     pub hole_count: usize,
+    pub bridged_count: usize,
 }
 
 /// Loads PNG/BMP/PPM layer files ordered **back-to-front** and builds a flat-folding 180° pop-up.
@@ -92,6 +117,7 @@ pub fn generate_popup_from_png_images(
             doc,
             layer_count: 0,
             hole_count: 0,
+            bridged_count: 0,
         };
     }
 
@@ -157,28 +183,39 @@ pub fn generate_popup_from_png_images(
     let _ = step_y;
 
     let mut total_holes = 0usize;
+    let mut bridged_count = 0usize;
     for (idx, ((name, raw_img), &(w_mm, h_mm))) in layers.iter().zip(dims.iter()).enumerate() {
         let y_origin = y_back - (idx as f64) * actual_step;
-        let offset_px = if opts.offset_mm > 0.05 {
-            (opts.offset_mm * f64::from(raw_img.width) / w_mm.max(1.0)).clamp(0.0, 24.0)
-        } else {
-            0.0
-        };
-        let mut working = if offset_px >= 0.5 {
-            offset_alpha_mask(raw_img, offset_px, opts.alpha_threshold)
+        let mut working = if opts.speckle_cleanup {
+            let px_area = (raw_img.width as usize).saturating_mul(raw_img.height as usize);
+            let min_area = (px_area / 2000).clamp(40, 600);
+            clean_alpha_speckles(raw_img, opts.alpha_threshold, min_area)
         } else {
             raw_img.clone()
         };
+
+        if opts.ground_bridge {
+            let (bridged, did_bridge) = add_ground_bridge(&working, opts.alpha_threshold);
+            working = bridged;
+            if did_bridge {
+                bridged_count += 1;
+            }
+        }
+
+        if opts.border_style == BorderStyle::WhiteSticker && opts.offset_mm > 0.05 {
+            let offset_px =
+                (opts.offset_mm * f64::from(raw_img.width) / w_mm.max(1.0)).clamp(0.0, 24.0);
+            if offset_px >= 0.5 {
+                working = offset_alpha_mask(&working, offset_px, opts.alpha_threshold);
+            }
+        }
 
         let contour_set =
             extract_alpha_contours_with_holes(&working, opts.alpha_threshold, opts.simplify_px);
         total_holes += contour_set.holes.len();
 
         // Keep true RGBA alpha so the 3D viewport lets you see straight through front layers
-        // into deeper layers (PDF export automatically adds edge bleed and white background).
-        if offset_px < 0.5 {
-            working.dilate_bleed(2);
-        }
+        // into deeper layers with ZERO white halo; PDF export adds matching colored edge bleed.
         let slot = format!("layer_{}", idx + 1);
         doc.set_texture(&slot, encode_png_base64(&working));
         if contour_set.outer.len() >= 4 || !contour_set.holes.is_empty() {
@@ -231,11 +268,12 @@ pub fn generate_popup_from_png_images(
         doc,
         layer_count: n,
         hole_count: total_holes,
+        bridged_count,
     }
 }
 
-/// Convenience helper that appends a single flat PNG layer (with optional white sticker border
-/// and interior cutout holes) to an existing [`Document`] as a new `FloatingPlane`.
+/// Convenience helper that appends a single flat PNG layer (speckle-cleaned, auto-bridged,
+/// and preserving true RGBA transparency for seamless 3D depth) to an existing [`Document`].
 pub fn append_png_layer_to_document(
     doc: &mut Document,
     name: impl Into<String>,
@@ -256,16 +294,17 @@ pub fn append_png_layer_to_document(
     }
     let y_origin = (doc.card.page_height_mm * 0.45)
         .clamp(16.0, (doc.card.page_height_mm - w_mm * 0.5 - 6.0).max(16.0));
-    let offset_px = if offset_mm > 0.05 {
-        (offset_mm * f64::from(raw_img.width) / w_mm.max(1.0)).clamp(0.0, 24.0)
-    } else {
-        0.0
-    };
-    let working = if offset_px >= 0.5 {
-        offset_alpha_mask(raw_img, offset_px, alpha_threshold)
-    } else {
-        raw_img.clone()
-    };
+    let px_area = (raw_img.width as usize).saturating_mul(raw_img.height as usize);
+    let min_area = (px_area / 2000).clamp(40, 600);
+    let cleaned = clean_alpha_speckles(raw_img, alpha_threshold, min_area);
+    let (mut working, _) = add_ground_bridge(&cleaned, alpha_threshold);
+    if offset_mm > 0.05 {
+        let offset_px =
+            (offset_mm * f64::from(raw_img.width) / w_mm.max(1.0)).clamp(0.0, 24.0);
+        if offset_px >= 0.5 {
+            working = offset_alpha_mask(&working, offset_px, alpha_threshold);
+        }
+    }
     let contour_set = extract_alpha_contours_with_holes(&working, alpha_threshold, 1.8);
     let hole_count = contour_set.holes.len();
     doc.set_texture(&slot, encode_png_base64(&working));

@@ -15,11 +15,12 @@ pub use auto_popup::{
     generate_popup_from_model,
 };
 pub use contour::{
-    AlphaContourSet, extract_alpha_contour, extract_alpha_contours_with_holes, offset_alpha_mask,
+    AlphaContourSet, add_ground_bridge, clean_alpha_speckles, extract_alpha_contour,
+    extract_alpha_contours_with_holes, offset_alpha_mask,
 };
 pub use error::IoError;
 pub use layered_png::{
-    LayeredPngOptions, LayeredPngResult, append_png_layer_to_document,
+    BorderStyle, LayeredPngOptions, LayeredPngResult, append_png_layer_to_document,
     generate_popup_from_png_files, generate_popup_from_png_images,
 };
 pub use model_loader::{load_from_glb_bytes, load_from_zip_bytes, load_textured_model};
